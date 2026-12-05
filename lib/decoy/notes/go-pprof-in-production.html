@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Profiling a Go service in production without drama — {{SITE}}</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+<header class="wrap top">
+  <a class="brand" href="/">{{BRAND}}<span>-lab</span></a>
+  <nav><a href="/#projects">Projects</a><a href="/#notes">Notes</a><a href="/#about">About</a></nav>
+</header>
+<main class="wrap">
+<article>
+  <h1>Profiling a Go service in production without drama</h1>
+  <p class="meta"><time datetime="{{D2}}">{{D2H}}</time> &middot; 5 min read</p>
+
+  <p>Every Go binary I ship can be profiled live. It costs almost nothing while idle, and the one time a service starts eating CPU at 3 a.m. it pays for itself.</p>
+
+  <h2>Keep pprof off the public port</h2>
+  <p>Importing <code>net/http/pprof</code> registers its handlers on the default mux. If your public server also uses the default mux, you have just published your heap. I always serve the profiler on its own loopback listener:</p>
+<pre><code>mux := http.NewServeMux()
+mux.HandleFunc("/debug/pprof/", pprof.Index)
+mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+go http.ListenAndServe("127.0.0.1:6060", mux)</code></pre>
+  <p>Then reach it through an SSH tunnel when needed. Nothing new is exposed.</p>
+
+  <h2>The three profiles I actually use</h2>
+  <ul>
+    <li><strong>CPU</strong>: <code>go tool pprof -http=:8081 'http://127.0.0.1:6060/debug/pprof/profile?seconds=30'</code>. The overhead while sampling is a few percent.</li>
+    <li><strong>Heap</strong>: <code>/debug/pprof/heap</code>, compared against a snapshot taken an hour earlier with <code>-base</code>.</li>
+    <li><strong>Goroutines</strong>: <code>/debug/pprof/goroutine?debug=2</code> when something is stuck. Leaked goroutines show up as thousands of identical stacks.</li>
+  </ul>
+
+  <h2>One habit that helps</h2>
+  <p>Label the work you care about with <code>pprof.Do</code> and a couple of labels such as the queue name. The flame graph then tells you not only <em>which</em> function is hot, but <em>for whom</em>.</p>
+</article>
+</main>
+<footer class="wrap"><p>&copy; {{YEAR}} {{SITE}} &middot; <a href="/">home</a></p></footer>
+</body>
+</html>

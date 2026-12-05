@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A cron replacement in eighty lines of Go — {{SITE}}</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+<header class="wrap top">
+  <a class="brand" href="/">{{BRAND}}<span>-lab</span></a>
+  <nav><a href="/#projects">Projects</a><a href="/#notes">Notes</a><a href="/#about">About</a></nav>
+</header>
+<main class="wrap">
+<article>
+  <h1>A cron replacement in eighty lines of Go</h1>
+  <p class="meta"><time datetime="{{D1}}">{{D1H}}</time> &middot; 3 min read</p>
+
+  <p>Most of my background jobs do not need cron syntax. They need &ldquo;roughly every fifteen minutes, never two at once, and stop cleanly on shutdown&rdquo;. That fits in a tiny loop.</p>
+
+<pre><code>func every(ctx context.Context, d time.Duration, job func(context.Context) error) {
+    jitter := time.Duration(rand.Int63n(int64(d / 10)))
+    t := time.NewTimer(jitter)
+    defer t.Stop()
+    for {
+        select {
+        case &lt;-ctx.Done():
+            return
+        case &lt;-t.C:
+            if err := job(ctx); err != nil {
+                slog.Error("job failed", "err", err)
+            }
+            t.Reset(d)
+        }
+    }
+}</code></pre>
+
+  <h2>Why this shape</h2>
+  <ul>
+    <li><strong>No overlap.</strong> The timer is reset only after the job returns, so a slow run delays the next one instead of stacking up.</li>
+    <li><strong>Jitter.</strong> Ten processes started together do not hit the database in the same second.</li>
+    <li><strong>Shutdown.</strong> The job receives the same context, so <code>SIGTERM</code> from systemd stops it mid-way instead of being ignored.</li>
+  </ul>
+
+  <h2>When to use the real thing</h2>
+  <p>If a job must run at a wall-clock time, or must run even when the service is down, a systemd timer with <code>Persistent=true</code> is still the better tool. Everything else lives happily inside the process.</p>
+</article>
+</main>
+<footer class="wrap"><p>&copy; {{YEAR}} {{SITE}} &middot; <a href="/">home</a></p></footer>
+</body>
+</html>

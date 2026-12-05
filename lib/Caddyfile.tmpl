@@ -1,0 +1,93 @@
+# /etc/caddy/Caddyfile — written by install.sh
+#
+# Caddy is the target behind Xray REALITY (self-steal):
+#   - public TCP 443 belongs to Xray; every connection that is not a valid
+#     REALITY client is relayed byte-for-byte to 127.0.0.1:7443 (this Caddy);
+#   - HTTPS sites below listen ONLY on 127.0.0.1:7443;
+#   - publicly Caddy listens only on :80 — the redirect to https and the
+#     Let's Encrypt HTTP-01 challenge.
+# Certificates: Let's Encrypt over port 80 (HTTP-01) or through Xray on 443
+# (TLS-ALPN-01). No DNS API and no tokens: the domains only have to point here.
+{
+	# Explicit :80 redirect block below; the automatic one would bind 127.0.0.1:80
+	# and point to :7443.
+	auto_https disable_redirects
+
+	# Clients without SNI (scans of the bare IP) get the decoy's certificate.
+	default_sni {{SNI}}
+
+	servers {
+		# HTTP/3 off: otherwise every response advertises Alt-Svc h3=":7443".
+		protocols h1 h2
+	}
+}
+
+(loopback) {
+	bind 127.0.0.1
+}
+
+(noserver) {
+	header -Server
+	header -Via
+}
+
+(hygiene) {
+	import noserver
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
+		Strict-Transport-Security "max-age=31536000"
+	}
+}
+
+# VPN domain (SNI for REALITY): the decoy site.
+{{SNI}}:7443 {
+	import loopback
+	import hygiene
+	root * /var/www/decoy
+	encode zstd gzip
+	file_server
+	handle_errors {
+		import hygiene
+		root * /var/www/decoy
+		rewrite * /404.html
+		file_server
+	}
+}
+
+# Subscription and panel domain.
+{{SUB}}:7443 {
+	import loopback
+	import noserver
+	# 3X-UI panel (secret base path). Path is NOT stripped: the panel serves under its webBasePath.
+	@panel path /{{PANEL_PATH}} /{{PANEL_PATH}}/*
+	handle @panel {
+		header ?Strict-Transport-Security "max-age=31536000"
+		reverse_proxy 127.0.0.1:2053
+	}
+
+	# 3X-UI subscriptions (secret path)
+	@sub path /{{SUB_PATH}}/*
+	handle @sub {
+		header ?Strict-Transport-Security "max-age=31536000"
+		reverse_proxy 127.0.0.1:2096
+	}
+
+	handle {
+		import hygiene
+		error 404
+	}
+	handle_errors {
+		import hygiene
+		root * /var/www/decoy
+		rewrite * /404.html
+		file_server
+	}
+}
+
+# Public :80 — redirect to https (ACME HTTP-01 challenges are answered before this).
+http://{{SNI}}, http://{{SUB}} {
+	import noserver
+	redir https://{host}{uri} permanent
+}

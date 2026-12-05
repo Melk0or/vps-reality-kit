@@ -1,0 +1,9 @@
+# Shell scripts and templates must keep Unix line endings even when cloned on Windows (WSL):
+# with CRLF, bash fails on the very first line.
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.tmpl text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.svg text eol=lf

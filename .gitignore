@@ -1,0 +1,11 @@
+# Всё, что появляется после установки и содержит ключи от сервера
+config.env
+.config.*
+known_hosts
+known_hosts.old
+backups/
+artifacts/
+logs/
+private/
+.DS_Store
+._*

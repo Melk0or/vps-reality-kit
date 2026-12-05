@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQLite WAL mode and the checkpoint you forgot about — {{SITE}}</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+<header class="wrap top">
+  <a class="brand" href="/">{{BRAND}}<span>-lab</span></a>
+  <nav><a href="/#projects">Projects</a><a href="/#notes">Notes</a><a href="/#about">About</a></nav>
+</header>
+<main class="wrap">
+<article>
+  <h1>SQLite WAL mode and the checkpoint you forgot about</h1>
+  <p class="meta"><time datetime="{{D3}}">{{D3H}}</time> &middot; 4 min read</p>
+
+  <p>WAL mode is the first thing everyone turns on when SQLite starts living inside a server process, and for good reason: readers stop blocking the writer and the writer stops blocking readers. What gets less attention is that the database now lives in <em>two</em> files, and the second one can quietly grow.</p>
+
+  <h2>Where the data actually is</h2>
+  <p>In WAL mode a commit appends pages to <code>app.db-wal</code> instead of rewriting <code>app.db</code>. A <em>checkpoint</em> later copies those pages back into the main file. By default SQLite runs one automatically once the log passes about 1000 pages, so most of the time you never notice.</p>
+  <p>The catch is that a checkpoint cannot move past a page that a still-open read transaction might need. One forgotten <code>rows</code> iterator, or a long report query, and the WAL keeps growing until that reader goes away.</p>
+
+  <h2>What I do now</h2>
+  <ul>
+    <li>Keep read transactions short and always close result sets.</li>
+    <li>Run <code>PRAGMA wal_checkpoint(TRUNCATE);</code> from a background job during quiet hours.</li>
+    <li>Set <code>PRAGMA journal_size_limit</code> so the file is trimmed after a checkpoint.</li>
+    <li>Watch the size of the <code>-wal</code> file next to the usual disk metrics.</li>
+  </ul>
+
+  <h2>Backups</h2>
+  <p>Copying only <code>app.db</code> while the process runs can silently drop recently committed transactions that are still sitting in the WAL. Use the online backup API instead:</p>
+<pre><code>sqlite3 app.db ".backup '/var/backups/app-$(date +%F).db'"
+# or, from SQLite 3.27 on:
+sqlite3 app.db "VACUUM INTO '/var/backups/app-$(date +%F).db'"</code></pre>
+  <p>Both produce a single consistent file that you can copy anywhere.</p>
+</article>
+</main>
+<footer class="wrap"><p>&copy; {{YEAR}} {{SITE}} &middot; <a href="/">home</a></p></footer>
+</body>
+</html>

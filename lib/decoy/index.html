@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{SITE}} — small tools and field notes</title>
+<meta name="description" content="A personal lab: small tools for my own servers and field notes on Go, SQLite and Linux.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+<header class="wrap top">
+  <a class="brand" href="/">{{BRAND}}<span>-lab</span></a>
+  <nav><a href="#projects">Projects</a><a href="#notes">Notes</a><a href="#about">About</a></nav>
+</header>
+<main class="wrap">
+  <section class="hero">
+    <h1>Small tools, written down properly.</h1>
+    <p>This is where I keep the little utilities I build for my own servers and the notes I take while debugging them. Nothing here is a product &mdash; just things that turned out to be useful more than once.</p>
+  </section>
+
+  <section id="projects">
+    <h2>Projects</h2>
+    <ul class="cards">
+      <li>
+        <h3>tinyq</h3>
+        <p>A single-binary job queue for Go services backed by SQLite. At-least-once delivery, visibility timeouts, and no broker to babysit.</p>
+        <span class="tag">Go</span><span class="tag">SQLite</span>
+      </li>
+      <li>
+        <h3>logdigest</h3>
+        <p>Follows journald and plain log files, folds repeated lines together and sends one short digest an hour instead of a wall of alerts.</p>
+        <span class="tag">Go</span><span class="tag">systemd</span>
+      </li>
+      <li>
+        <h3>dotbox</h3>
+        <p>Dotfiles plus a short bootstrap script that turns a fresh Debian or Ubuntu box into a usable shell in under a minute.</p>
+        <span class="tag">shell</span>
+      </li>
+    </ul>
+  </section>
+
+  <section id="notes">
+    <h2>Notes</h2>
+    <ul class="notes">
+      <li><time datetime="{{D1}}">{{D1}}</time><a href="/notes/tiny-cron.html">A cron replacement in eighty lines of Go</a></li>
+      <li><time datetime="{{D2}}">{{D2}}</time><a href="/notes/go-pprof-in-production.html">Profiling a Go service in production without drama</a></li>
+      <li><time datetime="{{D3}}">{{D3}}</time><a href="/notes/sqlite-wal-checkpoints.html">SQLite WAL mode and the checkpoint you forgot about</a></li>
+    </ul>
+  </section>
+
+  <section id="about">
+    <h2>About</h2>
+    <p>Backend developer: Go and PostgreSQL by day, SQLite and shell scripts by night. I like boring infrastructure that keeps working when nobody is looking at it.</p>
+  </section>
+</main>
+<footer class="wrap"><p>&copy; {{YEAR}} {{SITE}} &middot; plain HTML, no trackers</p></footer>
+</body>
+</html>
