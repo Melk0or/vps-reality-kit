@@ -50,11 +50,33 @@ tar_dir()   { # DIR OUT.tgz — pack the contents of DIR (without macOS metadata
 notify() { # TITLE TEXT — desktop notification (used by the scheduled backup on failure)
   local t m; t="$(printf '%s' "$1" | tr '"\\' "''")"; m="$(printf '%s' "$2" | tr '"\\' "''")"
   if [ "$OS" = Darwin ]; then /usr/bin/osascript -e "display notification \"$m\" with title \"$t\"" >/dev/null 2>&1 || true
+  elif is_wsl; then win_toast "$1" "$2" >/dev/null 2>&1 || true
   elif command -v notify-send >/dev/null 2>&1; then notify-send "$t" "$m" >/dev/null 2>&1 || true; fi
 }
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }   # PORT — something listens on this computer
 abs_path()  { # PATH [BASE] — ~/ and relative paths made absolute (relative to BASE, by default the current folder)
   case "$1" in "~/"*) printf '%s/%s' "$HOME" "${1#\~/}" ;; /*) printf '%s' "$1" ;; *) printf '%s/%s' "${2:-$PWD}" "$1" ;; esac
+}
+
+# ---------------------------------------------------------------- Windows: the scripts run inside WSL there
+is_wsl()   { [ "$OS" = Linux ] && grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; }
+ps_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"; }   # TEXT -> a PowerShell string literal
+win_ps() { # SCRIPT — run Windows PowerShell from WSL; the script travels base64-encoded, so no quoting can break it
+  local ps
+  ps="$(command -v powershell.exe 2>/dev/null || true)"
+  [ -n "$ps" ] || ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+  [ -x "$ps" ] || return 1
+  "$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+    -EncodedCommand "$(printf '%s' "$1" | iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\n')" </dev/null
+}
+win_toast() { # TITLE TEXT — a Windows notification (shown under the name of Windows PowerShell)
+  win_ps "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+\$x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+\$n = \$x.GetElementsByTagName('text')
+\$n.Item(0).AppendChild(\$x.CreateTextNode($(ps_quote "$1"))) | Out-Null
+\$n.Item(1).AppendChild(\$x.CreateTextNode($(ps_quote "$2"))) | Out-Null
+\$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier(\$app).Show([Windows.UI.Notifications.ToastNotification]::new(\$x))"
 }
 json_get()  { # PERL_EXPR on $d — read JSON from stdin, print one value (core Perl only, no jq needed)
   perl -MJSON::PP -e 'local $/; my $d = eval { decode_json(<STDIN>) } || {}; my $r = eval { '"$1"' }; print defined $r ? $r : ""'
@@ -226,9 +248,19 @@ install_key_with_password() {
 }
 
 # ---------------------------------------------------------------- daily backup schedule
-sched_label() { printf 'local.vps-reality.backup.%s' "$(printf '%s' "$VR_HOME" | cksum | cut -d' ' -f1)"; }
-sched_install() { # launchd on macOS (catches up after sleep), user crontab on Linux
+# A failure here never stops the caller: it warns and returns 1 (install.sh must still show its summary).
+sched_id()    { printf '%s' "$VR_HOME" | cksum | cut -d' ' -f1; }
+sched_label() { printf 'local.vps-reality.backup.%s' "$(sched_id)"; }   # launchd
+sched_task()  { printf 'vps-reality backup %s' "$(sched_id)"; }         # Windows Task Scheduler
+sched_cron_drop() { # remove our crontab line, if there is one
+  local tag="# vps-reality:$VR_HOME"
+  command -v crontab >/dev/null 2>&1 || return 0
+  crontab -l 2>/dev/null | grep -qF "$tag" || return 0
+  { crontab -l 2>/dev/null | grep -vF "$tag"; } | crontab - 2>/dev/null || true
+}
+sched_install() { # macOS: launchd (catches up after sleep); Windows (WSL): Task Scheduler (starts WSL itself); Linux: cron
   mkdir -p "$VR_LOGS"
+  if is_wsl; then sched_install_wsl; return; fi
   if [ "$OS" = Darwin ]; then
     local label plist; label="$(sched_label)"; plist="$HOME/Library/LaunchAgents/$label.plist"
     mkdir -p "$HOME/Library/LaunchAgents"
@@ -255,23 +287,50 @@ sched_install() { # launchd on macOS (catches up after sleep), user crontab on L
 EOF
     chmod 644 "$plist"
     launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
-    launchctl bootstrap "gui/$(id -u)" "$plist" || die "launchctl не принял задачу"
+    if ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
+      warn "launchd не принял задачу — ежедневная копия не включена. Повторить: $VR_HOME/backup.sh --install-schedule"; return 1
+    fi
     ok "Ежедневная копия включена: в 13:17 (если компьютер спал — после пробуждения). Журнал: $VR_LOGS/backup.log"
   else
-    command -v crontab >/dev/null 2>&1 || die "Нет crontab: поставьте cron или запускайте $VR_HOME/backup.sh вручную"
+    if ! command -v crontab >/dev/null 2>&1; then
+      warn "На компьютере нет cron — ежедневная копия не включена. Поставьте cron (на Debian/Ubuntu: sudo apt install cron) и запустите $VR_HOME/backup.sh --install-schedule. А пока копию можно снимать вручную: $VR_HOME/backup.sh"
+      return 1
+    fi
     local tag="# vps-reality:$VR_HOME" line
     line="17 13 * * * /bin/bash '$VR_HOME/backup.sh' --quiet >> '$VR_LOGS/backup.log' 2>&1 $tag"
-    { crontab -l 2>/dev/null | grep -vF "$tag"; echo "$line"; } | crontab - || die "crontab не принял задачу"
+    if ! { crontab -l 2>/dev/null | grep -vF "$tag"; echo "$line"; } | crontab -; then
+      warn "cron не принял задачу — ежедневная копия не включена. Повторить: $VR_HOME/backup.sh --install-schedule"; return 1
+    fi
     ok "Ежедневная копия включена: cron, в 13:17. Журнал: $VR_LOGS/backup.log"
   fi
 }
+sched_install_wsl() { # cron inside WSL would fire only while WSL happens to run: Windows Task Scheduler starts it instead
+  local distro="${WSL_DISTRO_NAME:-}" args
+  if [ -z "$distro" ]; then
+    warn "Не удалось узнать имя дистрибутива WSL — ежедневная копия не включена. Снимайте копию вручную: $VR_HOME/backup.sh"; return 1
+  fi
+  args="-d \"$distro\" -u \"$(id -un)\" -- /bin/bash \"$VR_HOME/backup.sh\" --quiet"
+  if ! win_ps "\$ErrorActionPreference = 'Stop'
+\$a = New-ScheduledTaskAction -Execute 'wsl.exe' -Argument $(ps_quote "$args")
+\$t = New-ScheduledTaskTrigger -Daily -At '13:17'
+\$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+Register-ScheduledTask -TaskName $(ps_quote "$(sched_task)") -Action \$a -Trigger \$t -Settings \$s -Description $(ps_quote "VPN server backup: $VR_HOME") -Force | Out-Null" >/dev/null 2>&1; then
+    warn "Планировщик заданий Windows не принял задачу — ежедневная копия не включена. Снимайте копию вручную: $VR_HOME/backup.sh"
+    return 1
+  fi
+  sched_cron_drop   # a cron line from an earlier install would make a second copy whenever WSL happens to run
+  ok "Ежедневная копия включена: Планировщик заданий Windows, в 13:17 (если компьютер был выключен — после включения). Журнал: $VR_LOGS/backup.log"
+}
 sched_uninstall() {
-  if [ "$OS" = Darwin ]; then
+  if is_wsl; then
+    win_ps "Unregister-ScheduledTask -TaskName $(ps_quote "$(sched_task)") -Confirm:\$false -ErrorAction SilentlyContinue" >/dev/null 2>&1 || true
+    sched_cron_drop
+  elif [ "$OS" = Darwin ]; then
     local label; label="$(sched_label)"
     launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
     rm -f "$HOME/Library/LaunchAgents/$label.plist"
   else
-    { crontab -l 2>/dev/null | grep -vF "# vps-reality:$VR_HOME"; } | crontab - 2>/dev/null || true
+    sched_cron_drop
   fi
   ok "Ежедневная копия выключена"
 }

@@ -29,6 +29,11 @@ STAGE=""; DRY_KEY_DIR=""
 trap '[ -z "$STAGE" ] || rm -rf "$STAGE"; [ -z "$DRY_KEY_DIR" ] || rm -rf "$DRY_KEY_DIR"' EXIT
 
 for c in ssh ssh-keygen curl openssl perl tar; do command -v "$c" >/dev/null 2>&1 || die "На этом компьютере нет программы $c"; done
+if is_wsl; then
+  case "$VR_HOME" in
+    /mnt/*) warn "Папка лежит на диске Windows ($VR_HOME): там не работают права на файлы, а «Документы» и «Рабочий стол» часто синхронизируются с OneDrive — ключи от сервера уедут в облако. Лучше склонировать набор в домашнюю папку WSL (cd ~) и запустить оттуда." ;;
+  esac
+fi
 
 # ask VAR "Вопрос" [DEFAULT] [-s] — answer from the terminal; INSTALL_<VAR> in the environment answers it in advance
 ask() {
@@ -300,7 +305,7 @@ fi
 chmod 600 "$VR_PRIVATE/panel.txt" "$VR_PRIVATE/clients.txt"
 
 hdr "Копии"
-if "$VR_HOME/backup.sh"; then sched_install; else warn "Первая копия не снялась — запустите позже: $VR_HOME/backup.sh, затем $VR_HOME/backup.sh --install-schedule"; fi
+if "$VR_HOME/backup.sh"; then sched_install || true; else warn "Первая копия не снялась — запустите позже: $VR_HOME/backup.sh, затем $VR_HOME/backup.sh --install-schedule"; fi
 
 if gost_on && command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   echo

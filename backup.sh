@@ -12,7 +12,7 @@ VR_HOME="$(cd "$(dirname "$0")" && pwd -P)"
 KEEP=14; QUIET=0
 
 case "${1:-}" in
-  --install-schedule)   sched_install; exit 0 ;;
+  --install-schedule)   sched_install; exit $? ;;
   --uninstall-schedule) sched_uninstall; exit 0 ;;
   --quiet) QUIET=1 ;;
   "") ;;
@@ -22,7 +22,10 @@ esac
 
 fail() { if [ "$QUIET" = 1 ]; then notify "VPN-сервер: копия не снята" "$1"; fi; die "$1"; }
 
-if [ "$QUIET" = 1 ]; then log "---- backup.sh --quiet"; fi
+if [ "$QUIET" = 1 ]; then   # the schedule (launchd, cron, Windows Task Scheduler): everything goes to the log
+  mkdir -p "$VR_LOGS"; exec >>"$VR_LOGS/backup.log" 2>&1
+  log "---- backup.sh --quiet"
+fi
 load_config
 mkdir -p "$VR_BACKUPS" "$VR_ARTIFACTS" "$VR_LOGS"
 

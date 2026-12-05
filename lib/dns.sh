@@ -30,9 +30,15 @@ dns_a() { # NAME [NAME_SERVER] — the first IPv4 address of NAME, "" if none
     dig +short +time=3 +tries=2 A "$1" ${2:+"@$2"} 2>/dev/null | grep -E "$IPV4_RE" | head -1
   elif command -v host >/dev/null 2>&1; then
     host -W 3 -t A "$1" ${2:+"$2"} 2>/dev/null | awk '/has address/ { print $NF; exit }'
-  else   # neither dig nor host: DNS over HTTPS
-    curl -sS --max-time 8 -H 'accept: application/dns-json' "https://cloudflare-dns.com/dns-query?name=$1&type=A" 2>/dev/null \
-      | json_get 'join "\n", map { $_->{data} } grep { $_->{type} == 1 } @{ $d->{Answer} || [] }' | head -1
+  else   # neither dig nor host (a fresh Ubuntu, WSL): DNS over HTTPS, then the system resolver
+    local a
+    if a="$(doh "$1" 1)"; then
+      printf '%s\n' "$a" | grep -E "$IPV4_RE"
+    elif [ -n "$PY" ]; then
+      "$PY" -I -c 'import socket, sys
+try: print(socket.getaddrinfo(sys.argv[1], None, socket.AF_INET)[0][4][0])
+except Exception: pass' "$1" 2>/dev/null
+    fi
   fi
 }
 dns_aaaa() { # NAME — the first IPv6 address of NAME, "" if none
@@ -40,7 +46,20 @@ dns_aaaa() { # NAME — the first IPv6 address of NAME, "" if none
     dig +short +time=3 +tries=2 AAAA "$1" 2>/dev/null | grep ':' | head -1
   elif command -v host >/dev/null 2>&1; then
     host -W 3 -t AAAA "$1" 2>/dev/null | awk '/has IPv6 address/ { print $NF; exit }'
+  else
+    doh "$1" 28 | grep ':'
   fi
+}
+doh() { # NAME TYPE (1 = A, 28 = AAAA) — the first answer through DNS over HTTPS (Cloudflare, then Google).
+  # Plain text parsing: works without perl modules or python. Returns 1 only if neither service answered.
+  local u r
+  for u in "https://cloudflare-dns.com/dns-query?name=$1&type=$2" "https://dns.google/resolve?name=$1&type=$2"; do
+    r="$(curl -sS --max-time 8 -H 'accept: application/dns-json' "$u" 2>/dev/null)" || continue
+    case "$r" in *'"Status"'*) ;; *) continue ;; esac
+    printf '%s' "$r" | tr '{}' '\n\n' | grep -E "\"type\": *$2," | sed -n 's/.*"data": *"\([^"]*\)".*/\1/p' | head -1
+    return 0
+  done
+  return 1
 }
 dns_zone_ns() { # NAME — one name server of the zone NAME lives in
   local z="$1" ns
@@ -206,6 +225,9 @@ dns_wait() {
   left="$(dns_left "$ip" "$@")"
   [ -n "$left" ] || return 0
   if (: </dev/tty) 2>/dev/null; then tty=1; fi
+  if ! command -v dig >/dev/null 2>&1; then
+    log "Подсказка: с программой dig (на Debian/Ubuntu — sudo apt install dnsutils) новые записи видны сразу, без неё — когда истечёт кэш DNS"
+  fi
   if [ "$tty" = 1 ]; then log "Жду, пока DNS обновится: $left → $ip (проверяю каждые 15 секунд; Enter — не ждать)"
   else log "Жду, пока DNS обновится: $left → $ip (проверяю каждые 15 секунд, до 30 минут)"; fi
   while [ "$t" -lt 1800 ]; do
