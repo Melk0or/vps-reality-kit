@@ -158,6 +158,23 @@ while :; do
   warn "Не подходят:${bad:- пустой список} (только латиница, цифры, точка, дефис, подчёркивание)"; again CLIENT_NAMES
 done
 
+echo
+echo "Ежедневная копия сервера. Каждый день в 13:17 этот компьютер сам заходит на сервер и сохраняет копию"
+echo "(люди и их ключи, настройки панели, сертификаты) в папку backups/. Если сервер умрёт или его заблокируют,"
+echo "restore.sh поднимет всё на новой VPS из последней копии — и ссылки у людей не поменяются."
+echo "Без расписания копию нужно снимать самому: ./backup.sh — особенно после того, как добавили людей."
+if is_wsl; then
+  echo "На Windows это задача в Планировщике заданий: она запускает WSL, и на несколько секунд открывается окно терминала."
+elif [ "$OS" = Darwin ]; then
+  echo "На Mac это задача launchd: если компьютер спал, копия снимется после пробуждения."
+elif command -v crontab >/dev/null 2>&1; then
+  echo "На Linux это строка в cron."
+else
+  echo "На Linux это строка в cron, но cron здесь не установлен: поставьте его (sudo apt install cron) — можно и позже."
+fi
+SCHED=no
+if yes_no SCHED_Q "Включить ежедневную копию?" y; then SCHED=yes; fi
+
 hdr "Проверка"
 echo "  Сервер:            $SERVER_IP"
 echo "  VPN и заглушка:    $DOMAIN_SNI"
@@ -166,6 +183,7 @@ echo "  Запасной домен:    ${DOMAIN_SPARE:-нет}"
 echo "  DNS:               $(dns_label)"
 if gost_on; then echo "  GOST:              $(gost_host):$GOST_PORT, на этом компьютере — $LOCAL_GOST_PROXY"; else echo "  GOST:              нет"; fi
 echo "  Люди:              $CLIENT_NAMES"
+if [ "$SCHED" = yes ]; then echo "  Ежедневная копия:  да, в 13:17"; else echo "  Ежедневная копия:  нет — вручную: ./backup.sh"; fi
 REQ_NAMES="$(dns_names)"   # these must point at the server before Let's Encrypt issues the certificates
 if [ "$DRY" = 1 ]; then
   hdr "DNS сейчас"
@@ -305,7 +323,14 @@ fi
 chmod 600 "$VR_PRIVATE/panel.txt" "$VR_PRIVATE/clients.txt"
 
 hdr "Копии"
-if "$VR_HOME/backup.sh"; then sched_install || true; else warn "Первая копия не снялась — запустите позже: $VR_HOME/backup.sh, затем $VR_HOME/backup.sh --install-schedule"; fi
+# the first copy is taken in any case: without it restore.sh has nothing to rebuild from
+"$VR_HOME/backup.sh" || warn "Первая копия не снялась — снимите её позже: $VR_HOME/backup.sh"
+SCHED_OK=no
+if [ "$SCHED" = yes ]; then
+  if sched_install; then SCHED_OK=yes; fi
+else
+  log "Ежедневная копия не включена — так вы выбрали"
+fi
 
 if gost_on && command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   echo
@@ -337,9 +362,16 @@ GOST: прокси для компьютера — http://$LOCAL_GOST_PROXY (к�
   Другим компьютерам — тот же скрипт или параметр -F "http+wss://логин:пароль@$(gost_host):$GOST_PORT" из него.
 EOF
 fi
+echo
+if [ "$SCHED_OK" = yes ]; then
+  echo "Копии сервера снимаются сами каждый день в backups/."
+else
+  if [ "$SCHED" = yes ]; then echo "Ежедневная копия не включилась (причина выше) — пока снимайте копию сами: ./backup.sh"
+  else echo "Ежедневная копия выключена — снимайте копию сами: ./backup.sh, особенно после того, как добавили людей в панели."; fi
+  echo "Включить расписание: ./backup.sh --install-schedule"
+fi
 cat <<EOF
-
-Копии сервера снимаются сами каждый день в backups/. Если сервер умрёт или сменится IP — README, раздел «Что случилось».
+Если сервер умрёт или сменится IP — README, раздел «Что случилось».
 Папка теперь содержит ключи от сервера: не пересылайте её. Поделиться набором — ./pack.sh (соберёт архив без них).
 Журнал установки: $LOGFILE
 EOF
