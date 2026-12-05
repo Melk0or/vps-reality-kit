@@ -63,7 +63,7 @@ disaster recovery. Works with any domain and any DNS provider. Documentation is 
 ## Установка
 
 ```
-git clone <адрес этого репозитория> vps-reality-kit
+git clone https://github.com/Melk0or/vps-reality-kit.git
 cd vps-reality-kit
 ./install.sh
 ```
