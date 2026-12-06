@@ -45,82 +45,87 @@ domain_q() { # VAR "Вопрос" [optional] — a full domain name
     ui_input "$1" "$2"; eval "v=\$$1"; v="$(norm_domain "$v")"
     if [ -z "$v" ] && [ "${3:-}" = optional ]; then eval "$1=''"; return 0; fi
     if is_fqdn "$v"; then eval "$1=\$v"; return 0; fi
-    warn "Нужно полное имя домена, например notes.example.com или name.duckdns.org"; again "$1"
+    ui_retry "Нужно полное имя домена, например notes.example.com или name.duckdns.org"; again "$1"
   done
 }
 sched_explain() {
   cat <<'EOF'
 
-Ежедневная копия: каждый день в 13:17 этот компьютер сам заходит на сервер и сохраняет копию
-(люди и их ключи, настройки панели, сертификаты, прокси) в папку backups/. Если сервер умрёт или
-его заблокируют, restore.sh поднимет всё на новой VPS из последней копии — ссылки у людей не поменяются.
+  Ежедневная копия: каждый день в 13:17 этот компьютер сам заходит на сервер
+  и сохраняет копию (люди и их ключи, настройки панели, сертификаты, прокси)
+  в папку backups/. Если сервер умрёт или его заблокируют, restore.sh поднимет
+  всё на новой VPS из последней копии — ссылки у людей не поменяются.
 EOF
-  if is_wsl; then echo "На Windows это задача в Планировщике заданий: она запускает WSL, и на несколько секунд открывается окно терминала."
-  elif [ "$OS" = Darwin ]; then echo "На Mac это задача launchd: если компьютер спал, копия снимется после пробуждения."
-  else echo "На Linux это строка в cron."; fi
+  if is_wsl; then printf '  На Windows это задача в Планировщике заданий: она запускает WSL,\n  и на несколько секунд открывается окно терминала.\n'
+  elif [ "$OS" = Darwin ]; then echo "  На Mac это задача launchd: если компьютер спал, копия снимется после пробуждения."
+  else echo "  На Linux это строка в cron."; fi
 }
 
 # ------------------------------------------------------------------ questions
+ui_splash install
+export UI_LOG="$LOGFILE" UI_COMPACT=1   # clients.sh and proxy.sh started from here: the same log, a one-line title
 if [ -f "$VR_CONFIG" ]; then
   warn "В этой папке уже есть установка ($VR_CONFIG)."
   warn "Восстановление и переезд — это restore.sh (см. README). Новая установка перезапишет config.env и private/."
   [ "$DRY" = 1 ] || confirm_hard "Ставить заново?"
 fi
-hdr "Установка VPN-сервера"
 cat <<'EOF'
-Понадобится:
-  • VPS: свежая Ubuntu 24.04/26.04 или Debian 12, x86_64 или ARM, от 1 ГБ памяти, с IPv4 и паролем root;
-  • два имени домена: для VPN (на нём будет сайт-заглушка) и для подписки и панели.
-    Подойдут поддомены вашего домена (например, notes.example.com и sub.example.com)
-    или бесплатные имена DuckDNS. Лучше нейтральные — без «vpn» и «proxy» в названии.
-    Третье, запасное, пригодится, если домен VPN заблокируют (можно не заводить);
-  • доступ к DNS-записям этих доменов, чтобы направить их на сервер.
-Выбор — стрелками и Enter, Esc — выйти.
+  Понадобится:
+    • VPS: свежая Ubuntu 24.04/26.04 или Debian 12, x86_64 или ARM,
+      от 1 ГБ памяти, с IPv4 и паролем root;
+    • два имени домена: для VPN (на нём будет сайт-заглушка) и для подписки
+      и панели. Подойдут поддомены вашего домена (notes.example.com,
+      sub.example.com) или бесплатные имена DuckDNS — лучше нейтральные,
+      без «vpn» и «proxy». Третье, запасное, пригодится, если домен VPN
+      заблокируют (можно не заводить);
+    • доступ к DNS-записям этих доменов — чтобы направить их на сервер
+      сейчас и при переездах.
 
 EOF
-while :; do ui_input SERVER_IP "IP сервера"; is_ipv4 "$SERVER_IP" && break; warn "Это не IPv4-адрес"; again SERVER_IP; done
+while :; do ui_input SERVER_IP "IP сервера"; is_ipv4 "$SERVER_IP" && break; ui_retry "Это не IPv4-адрес — нужны четыре числа через точку, например 203.0.113.10"; again SERVER_IP; done
 domain_q DOMAIN_SNI "Домен для VPN и сайта-заглушки"
 while :; do domain_q DOMAIN_SUB "Домен для подписки и панели"; [ "$DOMAIN_SUB" != "$DOMAIN_SNI" ] && break
-  warn "Нужен другой домен, не $DOMAIN_SNI"; again DOMAIN_SUB; done
+  ui_retry "Нужен другой домен, не $DOMAIN_SNI"; again DOMAIN_SUB; done
 while :; do domain_q DOMAIN_SPARE "Запасной домен для VPN (пусто — без него)" optional
   { [ -z "$DOMAIN_SPARE" ] || { [ "$DOMAIN_SPARE" != "$DOMAIN_SNI" ] && [ "$DOMAIN_SPARE" != "$DOMAIN_SUB" ]; }; } && break
-  warn "Запасной домен должен отличаться от двух первых"; again DOMAIN_SPARE; done
+  ui_retry "Запасной домен должен отличаться от двух первых"; again DOMAIN_SPARE; done
 
 all_duck=yes
 for d in $DOMAIN_SNI $DOMAIN_SUB $DOMAIN_SPARE; do case "$d" in *.duckdns.org) ;; *) all_duck=no ;; esac; done
 def=manual; if [ "$all_duck" = yes ]; then def=duckdns; fi
 DNS_HOOK=""; DNS_TOKEN=""
-ui_choose DNS_PROVIDER "Кто будет направлять домены на сервер — сейчас и при переездах?" "$def" \
-  "manual|Вы сами, у регистратора — скрипты покажут, какие записи прописать (любой домен)" \
-  "duckdns|Скрипты, через DuckDNS — нужен токен со страницы duckdns.org" \
-  "cloudflare|Скрипты, через Cloudflare — нужен API-токен с правом Zone → DNS → Edit" \
-  "hook|Скрипты, через вашу программу — она вызывается как «программа домен IP»"
+ui_choose DNS_PROVIDER "Как направлять домены на сервер?" "$def" \
+  "manual|Вы сами, у регистратора|скрипты покажут, какие записи прописать" \
+  "duckdns|Скрипты, через DuckDNS|нужен токен со страницы duckdns.org" \
+  "cloudflare|Скрипты, через Cloudflare|нужен API-токен с правом Zone → DNS → Edit" \
+  "hook|Скрипты, через вашу программу|она вызывается как «программа домен IP»"
 case "$DNS_PROVIDER" in
   duckdns)
-    if [ "$all_duck" = no ]; then warn "Не все домены на duckdns.org — для остальных скрипты покажут, что прописать вручную"; fi
+    if [ "$all_duck" = no ]; then ui_note "Не все домены на duckdns.org — для остальных скрипты покажут, что прописать вручную"; fi
     while :; do ui_input DNS_TOKEN "Токен DuckDNS" "" -s
       printf '%s' "$DNS_TOKEN" | grep -Eq '^[0-9a-fA-F-]{30,40}$' && break
-      warn "Не похоже на токен DuckDNS (он выглядит как 1a2b3c4d-…)"; again DNS_TOKEN; done ;;
+      ui_retry "Не похоже на токен DuckDNS — он выглядит как 1a2b3c4d-…"; again DNS_TOKEN; done ;;
   cloudflare)
     perl -MJSON::PP -e 1 2>/dev/null || die "Для Cloudflare нужен perl с модулем JSON::PP"
     while :; do ui_input DNS_TOKEN "API-токен Cloudflare" "" -s
       printf '%s' "$DNS_TOKEN" | grep -Eq '^[A-Za-z0-9_-]{30,}$' && break
-      warn "Не похоже на API-токен Cloudflare"; again DNS_TOKEN; done
+      ui_retry "Не похоже на API-токен Cloudflare"; again DNS_TOKEN; done
     if dns_cloudflare_verify; then ok "Cloudflare принял токен"; else warn "Если токен неверный, записи придётся прописать вручную"; fi ;;
   hook)
     while :; do ui_input DNS_HOOK "Путь к программе"
       DNS_HOOK="$(abs_path "$DNS_HOOK")"
       [ -x "$DNS_HOOK" ] && break
-      warn "Файл $DNS_HOOK не найден или не исполняемый (chmod +x)"; again DNS_HOOK; done ;;
+      ui_retry "Файл $DNS_HOOK не найден или не исполняемый (chmod +x)"; again DNS_HOOK; done ;;
 esac
 
 ui_choose SETUP "Что ставим?" vpn \
-  "vpn|Только VPN — VLESS + Reality, панель 3X-UI и подписки" \
-  "proxy|VPN и прокси — после VPN выберете прокси: GOST для компьютера или MTProto для Telegram"
+  "vpn|Только VPN|VLESS + Reality, панель 3X-UI и подписки" \
+  "proxy|VPN и прокси|после VPN выберете: GOST для компьютера или MTProto для Telegram"
 
 GOST_ENABLED=no; GOST_PORT=8443; DOMAIN_GOST=""; LOCAL_GOST_PROXY=""
 if [ "$SETUP" = proxy ]; then what="VPN, затем прокси"; else what="VPN"; fi
-ui_box "Сервер            $SERVER_IP" \
+ui_box "Проверка" \
+       "Сервер            $SERVER_IP" \
        "VPN и заглушка    $DOMAIN_SNI" \
        "Подписка, панель  $DOMAIN_SUB" \
        "Запасной домен    ${DOMAIN_SPARE:-нет}" \
@@ -249,18 +254,18 @@ hdr "Первая копия сервера"
 
 if [ "$SETUP" = proxy ]; then
   hdr "Прокси"
-  ui_choose PROXY_KIND "Какой прокси поставить? (второй можно добавить потом: ./proxy.sh)" gost \
-    "gost|GOST — прокси для компьютера: браузер, программы, консоль" \
-    "mtproto|MTProto — прокси для Telegram, людям одна ссылка"
+  ui_choose PROXY_KIND "Какой прокси поставить?" gost \
+    "gost|GOST|прокси для компьютера: браузер, программы, консоль" \
+    "mtproto|MTProto|прокси для Telegram, людям одна ссылка"
   "$VR_HOME/proxy.sh" add "$PROXY_KIND" || warn "Прокси не поставился — попробуйте ещё раз: ./proxy.sh"
 fi
 
 # ------------------------------------------------------------------ what else
 SCHED_OK=no; PEOPLE=no
 while :; do
-  set -- "clients|Добавить людей — у каждого будет своя ссылка на подписку"
-  if [ "$SCHED_OK" = no ]; then set -- "$@" "schedule|Включить ежедневную копию сервера — чтобы поднять всё на новой VPS, если эта умрёт"; fi
-  set -- "$@" "proxy|Прокси — GOST для компьютера, MTProto для Telegram" "done|Готово"
+  set -- "clients|Добавить людей|у каждого будет своя ссылка на подписку"
+  if [ "$SCHED_OK" = no ]; then set -- "$@" "schedule|Включить ежедневную копию|чтобы поднять всё на новой VPS, если эта умрёт"; fi
+  set -- "$@" "proxy|Прокси|GOST для компьютера, MTProto для Telegram" "done|Готово"
   if [ "$PEOPLE" = no ]; then next_def=clients; elif [ "$SCHED_OK" = no ]; then next_def=schedule; else next_def=done; fi
   echo
   ui_choose NEXT "Что ещё сделать?" "$next_def" "$@"
@@ -273,21 +278,26 @@ while :; do
   if [ -n "${INSTALL_NEXT+x}" ]; then break; fi   # an answer given in advance: one round only
 done
 
-hdr "Готово"
 set -- "Панель 3X-UI   $PANEL_URL" \
-       "               логин $XUI_USER, пароль $XUI_PASS" \
+       "               логин   $XUI_USER" \
+       "               пароль  $XUI_PASS" \
        "               (всё это — в private/panel.txt)" \
        "" \
-       "Люди           ./clients.sh — добавить и показать ссылки на подписку" \
-       "Прокси         ./proxy.sh   — GOST для компьютера, MTProto для Telegram"
+       "Люди           ./clients.sh — добавить и показать их ссылки" \
+       "Прокси         ./proxy.sh — GOST для компьютера, MTProto для Telegram"
 if [ "$SCHED_OK" = yes ]; then set -- "$@" "Копии          снимаются сами каждый день в backups/"
-else set -- "$@" "Копии          ./backup.sh — вручную; каждый день: ./backup.sh --install-schedule"; fi
-set -- "$@" "Что случилось  README, раздел «Что случилось» (переезд, новый IP, блокировка домена)"
-ui_box "$@"
+else set -- "$@" "Копии          ./backup.sh — снять сейчас" "               ./backup.sh --install-schedule — каждый день"; fi
+set -- "$@" "Что случилось  README, раздел «Что случилось»"
+ui_box "Готово" "$@"
+LOGREL="${LOGFILE#"$VR_HOME"/}"
 cat <<EOF
-В приложении: «Добавить подписку» и вставить ссылку целиком — или открыть ссылку в браузере телефона.
-  iPhone, iPad, Mac — Happ, Streisand или Karing;  Android — Happ, v2rayNG или Karing;
-  Windows — Happ, v2rayN, Hiddify или Karing;  Linux — Karing.
-Папка теперь содержит ключи от сервера: не пересылайте её. Поделиться набором — ./pack.sh (соберёт архив без них).
-Журнал установки: $LOGFILE
+
+  В приложении — «Добавить подписку» и вставить ссылку целиком,
+  или просто открыть ссылку в браузере телефона.
+    iPhone, iPad, Mac — Happ, Streisand или Karing
+    Android — Happ, v2rayNG или Karing
+    Windows — Happ, v2rayN, Hiddify или Karing;  Linux — Karing
+  Папка теперь содержит ключи от сервера: не пересылайте её.
+  Поделиться набором — ./pack.sh (соберёт архив без ключей).
+  Журнал установки: $LOGREL
 EOF

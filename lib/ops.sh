@@ -12,11 +12,14 @@ confirm() {
   die "Отменено"
 }
 confirm_hard() { # always asks — --yes does not skip it
+  if declare -F ui_type_yes >/dev/null 2>&1; then ui_type_yes "$1" && return 0; die "Отменено"; fi
   local a=""; printf '%s\nВведите «да»: ' "$1"; read -r a </dev/tty || die "Нужен терминал для подтверждения"
   case "$a" in да|Да|ДА) return 0 ;; esac
   die "Отменено"
 }
-press_enter() { printf '\nНажмите Enter, когда строка в консоли выполнится (Ctrl+C — отмена)… '; read -r REPLY </dev/tty || die "Нужен терминал"; }
+press_enter() {
+  if declare -F ui_pause >/dev/null 2>&1; then ui_pause "Когда строка в консоли выполнится, нажмите Enter"; return 0; fi
+  printf '\nНажмите Enter, когда строка в консоли выполнится (Ctrl+C — отмена)… '; read -r REPLY </dev/tty || die "Нужен терминал"; }
 wait_local_proxy() { # up to 3 minutes for the local GOST client to reach a GOST server again
   local i
   [ -n "${LOCAL_GOST_PROXY:-}" ] || return 1
@@ -83,7 +86,7 @@ follow_remote() { # streams the server log (reconnecting if needed); returns the
       case "$line" in
         __RC__=*) rc="${line#__RC__=}" ;;
         __TIMEOUT__) warn "На сервере работа идёт дольше 90 минут — похоже, что-то зависло"; return 1 ;;
-        *) printf '%s\n' "$line"; seen=$((seen + 1)); got=1 ;;
+        *) rline "$line"; seen=$((seen + 1)); got=1 ;;
       esac
     done < <(printf '%s\n' "$FOLLOW_SCRIPT" | vssh "SKIP=$seen bash -s" 2>/dev/null)
     if [ -n "$rc" ]; then return "$rc"; fi

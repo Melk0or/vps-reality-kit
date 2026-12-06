@@ -25,7 +25,7 @@ clients_add() {
   iid="$(reality_inbound_id)"
   [ -n "$iid" ] || fail "на сервере нет подключения VLESS + Reality — сначала установка (install.sh)"
   for name in "$@"; do
-    printf '%s' "$name" | grep -Eq '^[A-Za-z0-9_.-]{1,32}$' || fail "имя «$name» не подходит: латиница, цифры, точка, дефис, подчёркивание"
+    printf '%s' "$name" | grep -Eq '^[A-Za-z0-9_.-]{1,32}$' || fail "имя «${name}» не подходит: латиница, цифры, точка, дефис, подчёркивание"
   done
   xui_api_url
   xui_token
@@ -34,7 +34,7 @@ clients_add() {
     uuid="$(cat /proc/sys/kernel/random/uuid)"; subid="$(openssl rand -hex 8)"
     body="$(jq -cn --arg e "$name" --arg u "$uuid" --arg s "$subid" --argjson iid "$iid" \
       '{client:{email:$e,id:$u,flow:"xtls-rprx-vision",subId:$s,enable:true,limitIp:0,totalGB:0,expiryTime:0,tgId:0,comment:"",reset:0},inboundIds:[$iid]}')"
-    r="$(apij "$API/clients/add" "$body")"; need_ok "$r" "3X-UI не добавил «$name»"
+    r="$(apij "$API/clients/add" "$body")"; need_ok "$r" "3X-UI не добавил «${name}»"
     echo "A|$name"
   done
   xui_tokens_drop

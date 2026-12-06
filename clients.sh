@@ -39,7 +39,8 @@ show() { # the server's C| lines -> a table on screen and private/clients.txt
     [ "$tag" = C ] || continue
     n=$((n + 1))
     printf '%-16s %s\n' "$name" "$link" >> "$VR_PRIVATE/clients.txt.new"
-    if [ "$on" = on ]; then printf '  %-16s %s\n' "$name" "$link"; else printf '  %-16s %s %s(выключен в панели)%s\n' "$name" "$link" "$C_D" "$C_0"; fi
+    if [ "$on" = on ]; then printf '  %s%-16s%s %s\n' "$C_B" "$name" "$C_0" "$link"
+    else printf '  %s%-16s%s %s %s(выключен в панели)%s\n' "$C_D" "$name" "$C_0" "$link" "$C_D" "$C_0"; fi
   done <<EOF
 $out
 EOF
@@ -75,9 +76,9 @@ EOF
   show "$out"
   cat <<'EOF'
 
-Отправьте каждому его ссылку. В приложении — «Добавить подписку» и вставить ссылку целиком.
-Ещё проще: открыть ссылку в браузере телефона — на вкладке «Приложения» есть кнопки «Добавить».
-Список сохранён в private/clients.txt.
+  Отправьте каждому его ссылку. В приложении — «Добавить подписку»
+  и вставить ссылку целиком. Ещё проще: открыть ссылку в браузере телефона —
+  на вкладке «Приложения» есть кнопки «Добавить». Список — в private/clients.txt.
 EOF
   if "$VR_HOME/backup.sh" >/dev/null 2>&1; then ok "Снята свежая копия сервера — новые люди в ней есть"
   else warn "Свежую копию снимите позже: ./backup.sh (иначе при восстановлении новых людей не будет)"; fi
@@ -85,7 +86,7 @@ EOF
 
 ask_names() {
   local names
-  ui_input NAMES "Имена через пробел, латиницей (у каждого будет своя ссылка)" ""
+  ui_input NAMES "Кого добавить? Имена латиницей, через пробел" ""
   names="$NAMES"
   [ -n "$names" ] || { warn "Никого не добавил"; return 0; }
   # shellcheck disable=SC2086
@@ -94,12 +95,13 @@ ask_names() {
 
 case "${1:-}" in
   list) do_list ;;
-  add)  shift; if [ $# -gt 0 ]; then do_add "$@"; else ask_names; fi ;;
+  add)  shift; if [ $# -gt 0 ]; then do_add "$@"; else ui_splash clients; ask_names; fi ;;
   "")
+    ui_splash clients
     while :; do
       ui_choose ACT "Что сделать?" add \
-        "add|Добавить людей" \
-        "list|Показать всех и их ссылки" \
+        "add|Добавить людей|у каждого будет своя ссылка на подписку" \
+        "list|Показать всех|и их ссылки на подписку" \
         "quit|Выйти"
       case "$ACT" in add) ask_names ;; list) do_list ;; *) break ;; esac
       if [ -n "${INSTALL_ACT+x}" ]; then break; fi   # an answer given in advance: one round only

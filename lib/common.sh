@@ -20,15 +20,30 @@ SSH_STRICT=yes              # known servers: the host key must match; only conne
 PROBE=""; PROBE_DENIED_ROUTE=""; PROBE_HOSTKEY=0
 
 if [ -t 1 ]; then
-  C_R=$'\033[31m'; C_G=$'\033[32m'; C_Y=$'\033[33m'; C_D=$'\033[2m'; C_B=$'\033[1m'; C_0=$'\033[0m'
+  C_R=$'\033[31m'; C_G=$'\033[32m'; C_Y=$'\033[33m'; C_D=$'\033[2m'; C_B=$'\033[1m'; C_0=$'\033[0m'; C_A=$'\033[36m'
 else
-  C_R=; C_G=; C_Y=; C_D=; C_B=; C_0=
+  C_R=; C_G=; C_Y=; C_D=; C_B=; C_0=; C_A=
 fi
-log()  { printf '%s%s%s %s\n' "$C_D" "$(date '+%H:%M:%S')" "$C_0" "$*"; }
-ok()   { printf '%s✔%s %s\n' "$C_G" "$C_0" "$*"; }
-warn() { printf '%s⚠ %s%s\n' "$C_Y" "$*" "$C_0" >&2; }
-die()  { printf '%s✖ %s%s\n' "$C_R" "$*" "$C_0" >&2; exit 1; }
-hdr()  { printf '\n%s== %s ==%s\n' "$C_B" "$*" "$C_0"; }
+log()  { printf '  %s%s%s %s\n' "$C_D" "$(date '+%H:%M:%S')" "$C_0" "$*"; }
+ok()   { printf '  %s✔%s %s\n' "$C_G" "$C_0" "$*"; }
+warn() { printf '  %s⚠ %s%s\n' "$C_Y" "$*" "$C_0" >&2; }
+die()  { printf '  %s✖ %s%s\n' "$C_R" "$*" "$C_0" >&2; exit 1; }
+hdr()  { # a section: its name and a rule after it
+  local t="$*" r=""
+  if [ -z "$C_0" ]; then printf '\n== %s ==\n' "$t"; return 0; fi
+  printf -v r '%*s' $(( ${#t} < 54 ? 56 - ${#t} : 2 )) ''
+  printf '\n  %s━━ %s%s%s %s%s%s\n' "$C_A" "$C_B" "$t" "$C_0" "$C_A" "${r// /─}" "$C_0"
+}
+rline() { # a progress line from the server scripts, drawn like the rest: ▸ step, ✔ done, ⚠ warning, ✖ failure
+  case "$1" in
+    '==> '*)      printf '  %s▸ %s%s%s\n' "$C_A" "$C_B" "${1#==> }" "$C_0" ;;
+    '    ok: '*)  printf '    %s✔%s %s\n' "$C_G" "$C_0" "${1#    ok: }" ;;
+    '    !!: '*)  printf '    %s⚠ %s%s\n' "$C_Y" "${1#    !!: }" "$C_0" ;;
+    '    FAIL: '*) printf '    %s✖ %s%s\n' "$C_R" "${1#    FAIL: }" "$C_0" ;;
+    '!! '*)       printf '  %s✖ %s%s\n' "$C_R" "${1#!! }" "$C_0" ;;
+    *)            printf '%s\n' "$1" ;;
+  esac
+}
 
 is_ipv4()   { printf '%s' "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' && printf '%s\n' "$1" | awk -F. '{for (i = 1; i <= 4; i++) if ($i + 0 > 255) exit 1}'; }
 is_fqdn()   { printf '%s' "$1" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$'; }

@@ -39,6 +39,8 @@ load_config
 mkdir -p "$VR_LOGS"
 LOGFILE="$VR_LOGS/restore-$(date +%Y%m%d-%H%M%S)-$MODE.log"
 exec > >(tee -a "$LOGFILE") 2>&1
+export UI_LOG="$LOGFILE"
+if [ "$MODE" = check ]; then ui_banner restore; else ui_splash restore; fi
 STAGE=""
 trap '[ -z "$STAGE" ] || rm -rf "$STAGE"' EXIT
 

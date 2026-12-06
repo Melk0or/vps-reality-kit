@@ -40,7 +40,7 @@ run_remote() { # ARGS... — progress on screen, the P| lines into $PLINES; the 
   # secrets (PROXY_ENV) travel inside the script on stdin, never on a command line
   { printf '%s\n' "$PROXY_ENV"; cat "$VR_LIB/server_lib.sh" "$VR_LIB/remote_proxy.sh"; } \
     | vssh_t 900 "$(remote_env); bash -s $*" \
-    | while IFS= read -r line; do case "$line" in P\|*) printf '%s\n' "$line" >> "$PLINES" ;; *) printf '%s\n' "$line" ;; esac; done
+    | while IFS= read -r line; do case "$line" in P\|*) printf '%s\n' "$line" >> "$PLINES" ;; *) rline "$line" ;; esac; done
   return "${PIPESTATUS[1]}"
 }
 show() { # $PLINES -> on screen and private/proxies.txt
@@ -51,10 +51,10 @@ show() { # $PLINES -> on screen and private/proxies.txt
     n=$((n + 1)); state="работает"; [ "$st" = running ] || state="ОСТАНОВЛЕН"
     case "$kind" in
       gost)
-        printf '  GOST — прокси для компьютера, порт %s, %s\n    клиенту GOST: -F "%s"\n' "$port" "$state" "$conn"
+        printf '  %sGOST%s — прокси для компьютера, порт %s, %s\n    клиенту GOST: -F "%s"\n' "$C_B" "$C_0" "$port" "$state" "$conn"
         printf 'GOST     -F "%s"\n' "$conn" >> "$VR_PRIVATE/proxies.txt.new" ;;
       mtproto)
-        printf '  MTProto — прокси для Telegram, порт %s, %s\n    ссылка: %s\n    или:    %s\n' "$port" "$state" "$conn" "${conn/tg:\/\/proxy/https://t.me/proxy}"
+        printf '  %sMTProto%s — прокси для Telegram, порт %s, %s\n    ссылка: %s\n    или:    %s\n' "$C_B" "$C_0" "$port" "$state" "$conn" "${conn/tg:\/\/proxy/https://t.me/proxy}"
         printf 'MTProto  %s\n' "$conn" >> "$VR_PRIVATE/proxies.txt.new" ;;
       *) printf '  %s, порт %s, %s\n' "$kind" "$port" "$state" ;;
     esac
@@ -71,10 +71,10 @@ ask_port() { # VAR "Вопрос" DEFAULT — a port the scheme does not use alr
   local __p
   while :; do
     ui_input "$1" "$2" "$3"; eval "__p=\$$1"
-    case "$__p" in ''|*[!0-9]*) warn "Нужно число"; unset "INSTALL_$1"; continue ;; esac
-    case " 22 80 443 2053 2096 7443 9443 11111 62789 " in *" $__p "*) warn "Порт $__p занят схемой — выберите другой"; unset "INSTALL_$1"; continue ;; esac
+    case "$__p" in ''|*[!0-9]*) ui_retry "Нужно число"; unset "INSTALL_$1"; continue ;; esac
+    case " 22 80 443 2053 2096 7443 9443 11111 62789 " in *" $__p "*) ui_retry "Порт $__p занят схемой — выберите другой"; unset "INSTALL_$1"; continue ;; esac
     if [ "$__p" -ge 1 ] && [ "$__p" -le 65535 ]; then return 0; fi
-    warn "Порт — от 1 до 65535"; unset "INSTALL_$1"
+    ui_retry "Порт — от 1 до 65535"; unset "INSTALL_$1"
   done
 }
 
@@ -128,7 +128,7 @@ add_mtproto() { # [PORT]
   run_remote add mtproto "$port" || die "MTProto-прокси не поставился (причина выше)"
   hdr "Прокси на сервере"; show
   echo
-  echo "Отправьте ссылку людям: по ней Telegram сам предложит включить прокси. Ссылки — в private/proxies.txt."
+  printf '  Отправьте ссылку людям: по ней Telegram сам предложит включить прокси.\n  Ссылки — в private/proxies.txt.\n'
   fresh_backup
 }
 
@@ -137,8 +137,8 @@ remove_proxy() { # [KIND]
   run_remote list || die "Не удалось получить список с сервера"
   if [ -z "$kind" ]; then
     local -a opts=()
-    installed gost && opts+=("gost|GOST — прокси для компьютера")
-    installed mtproto && opts+=("mtproto|MTProto — прокси для Telegram")
+    installed gost && opts+=("gost|GOST|прокси для компьютера")
+    installed mtproto && opts+=("mtproto|MTProto|прокси для Telegram")
     [ "${#opts[@]}" -gt 0 ] || { log "Прокси не стоят — убирать нечего"; return 0; }
     ui_choose RM_KIND "Какой прокси убрать?" "${opts[0]%%|*}" "${opts[@]}"; kind="$RM_KIND"
   fi
@@ -159,17 +159,18 @@ case "${1:-}" in
   list)   do_list ;;
   add)
     case "${2:-}" in
-      gost)    add_gost "${3:-}" ;;
-      mtproto) add_mtproto "${3:-}" ;;
+      gost)    ui_splash proxy; add_gost "${3:-}" ;;
+      mtproto) ui_splash proxy; add_mtproto "${3:-}" ;;
       *) die "Что поставить? ./proxy.sh add gost (компьютер) или ./proxy.sh add mtproto (Telegram)" ;;
     esac ;;
   remove) remove_proxy "${2:-}" ;;
   "")
+    ui_splash proxy
     while :; do
-      ui_choose ACT "Прокси на сервере — что сделать?" list \
-        "list|Показать, что стоит, и как подключиться" \
-        "gost|Поставить GOST — прокси для компьютера (браузер, программы, консоль)" \
-        "mtproto|Поставить MTProto — прокси для Telegram, людям одна ссылка" \
+      ui_choose ACT "Что сделать?" list \
+        "list|Показать, что стоит|и как подключиться" \
+        "gost|Поставить GOST|прокси для компьютера: браузер, программы, консоль" \
+        "mtproto|Поставить MTProto|прокси для Telegram, людям одна ссылка" \
         "remove|Убрать прокси" \
         "quit|Выйти"
       case "$ACT" in
