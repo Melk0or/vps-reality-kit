@@ -43,13 +43,13 @@ trap '[ -z "$STAGE" ] || rm -rf "$STAGE"' EXIT
 stage_new() { STAGE="$(mktemp -d "${TMPDIR:-/tmp}/vr-stage.XXXXXX")" || die "mktemp"; }
 stage_scripts() { # the server scripts for new-ip / new-sni
   stage_new
-  cp "$VR_LIB/server_lib.sh" "$VR_LIB/remote_provision.sh" "$STAGE/" || die "Не собрал файлы для сервера"
+  cp "$VR_LIB/server_lib.sh" "$VR_LIB/remote_provision.sh" "$VR_LIB/subpage-extras.sh" "$STAGE/" || die "Не собрал файлы для сервера"
 }
 stage_bundle() { # backup + server scripts + artifacts (new-server)
   local xv
   stage_new
   xv="$(meta_get XUI_VERSION "$B/meta.env")"
-  mkdir -p "$STAGE/artifacts" && cp -R "$B" "$STAGE/backup" && cp "$VR_LIB/server_lib.sh" "$VR_LIB/remote_provision.sh" "$STAGE/" \
+  mkdir -p "$STAGE/artifacts" && cp -R "$B" "$STAGE/backup" && cp "$VR_LIB/server_lib.sh" "$VR_LIB/remote_provision.sh" "$VR_LIB/subpage-extras.sh" "$STAGE/" \
     || die "Не собрал комплект для сервера"
   if backup_caddy_custom; then cp "$VR_ARTIFACTS/caddy-$(meta_get CADDY_SHA256 "$B/meta.env")" "$STAGE/artifacts/caddy" || die "Нет сборки Caddy"; fi
   if [ -s "$VR_ARTIFACTS/x-ui-install-$xv.sh" ]; then cp "$VR_ARTIFACTS/x-ui-install-$xv.sh" "$STAGE/artifacts/x-ui-install.sh"; fi

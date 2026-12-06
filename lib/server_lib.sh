@@ -153,6 +153,10 @@ caddy_custom_install() { # FILE — a Caddy build with a DNS module, in place of
   mods="$(caddy list-modules 2>/dev/null || true)"
   grep -q '^dns\.providers\.' <<<"$mods" || fail "в сохранённой сборке Caddy нет модуля DNS"
 }
+XUI_EXTRAS=/usr/local/sbin/vr-subpage-extras
+subpage_extras_install() { # adds Karing to the subscription page; x-ui runs it at every start (see xui_dropin)
+  if [ -s "$HERE/subpage-extras.sh" ]; then install -o root -g root -m 0755 "$HERE/subpage-extras.sh" "$XUI_EXTRAS"; fi
+}
 xui_dropin() { # REALITY probes its target (Caddy) when Xray starts and caches the result: start after Caddy
   install -d -m 0755 /etc/systemd/system/x-ui.service.d
   cat > /etc/systemd/system/x-ui.service.d/20-local.conf <<'EOF'
@@ -165,6 +169,10 @@ Wants=caddy.service
 [Service]
 ExecStartPre=/bin/sleep 5
 EOF
+  if [ -x "$XUI_EXTRAS" ]; then
+    printf '%s\n' '# rebuild the subscription page with the apps 3X-UI does not list (never fails the start)' \
+      "ExecStartPost=-$XUI_EXTRAS" >> /etc/systemd/system/x-ui.service.d/20-local.conf
+  fi
   chmod 644 /etc/systemd/system/x-ui.service.d/20-local.conf
 }
 decoy_install() { # TGZ_OR_DIR — the decoy site goes to /var/www/decoy
@@ -266,5 +274,7 @@ s_selfcheck() {
     else chk "сертификат $d" false; fi
   done
   if ufw status 2>/dev/null | grep -q '^Status: active'; then okm "фаервол UFW включён"; else wrn "фаервол UFW выключен"; fi
+  if [ -s /usr/local/x-ui/internal/web/dist/subpage.html ]; then okm "на странице подписки в «Приложениях» есть Karing"
+  else wrn "страница подписки штатная, без Karing"; fi
   if [ "$bad" -eq 0 ]; then okm "все проверки пройдены"; else printf '!! не прошло проверок: %s\n' "$bad" >&2; exit 2; fi
 }

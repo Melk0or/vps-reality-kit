@@ -65,6 +65,7 @@ i_xui() {
   # credentials and path from secrets.env win (also on a re-run over an existing panel)
   /usr/local/x-ui/x-ui setting -username "$XUI_USER" -password "$XUI_PASS" -webBasePath "/$XUI_PATH/" >/dev/null
   s_xray_binary
+  subpage_extras_install
   xui_dropin
   systemctl daemon-reload
   systemctl enable x-ui >/dev/null 2>&1 || true

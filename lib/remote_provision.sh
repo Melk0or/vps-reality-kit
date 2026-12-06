@@ -82,6 +82,7 @@ s_xui() {
   install -o root -g root -m 0600 "$B/x-ui/x-ui.db" "$XDB"
   if [ -n "$NEW_IP" ]; then patch_share_addr "$NEW_IP"; fi
   if [ -s "$B/x-ui/x-ui-admin.txt" ]; then install -m 0600 "$B/x-ui/x-ui-admin.txt" /root/x-ui-admin.txt; fi
+  subpage_extras_install
   xui_dropin
   s_xray_binary
   systemctl daemon-reload

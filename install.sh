@@ -252,7 +252,7 @@ chmod 600 "$SECRETS"
 ago()  { perl -MPOSIX -e 'print strftime("%Y-%m-%d", gmtime(time - 86400 * $ARGV[0]))' "$1"; }
 agoh() { perl -MPOSIX -e 'setlocale(LC_TIME, "C"); my $s = strftime("%e %B %Y", gmtime(time - 86400 * $ARGV[0])); $s =~ s/^ +//; print $s' "$1"; }
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/vr-stage.XXXXXX")" || die "mktemp"
-cp "$VR_LIB/server_lib.sh" "$VR_LIB/remote_install.sh" "$STAGE/" || die "Не собрал файлы для сервера"
+cp "$VR_LIB/server_lib.sh" "$VR_LIB/remote_install.sh" "$VR_LIB/subpage-extras.sh" "$STAGE/" || die "Не собрал файлы для сервера"
 sed -e "s/{{SNI}}/$DOMAIN_SNI/g" -e "s/{{SUB}}/$DOMAIN_SUB/g" \
     -e "s/{{PANEL_PATH}}/$XUI_PATH/g" -e "s/{{SUB_PATH}}/$SUB_PATH/g" "$VR_LIB/Caddyfile.tmpl" > "$STAGE/Caddyfile"
 # the decoy site: its own name and dates for every install, so no two installs serve the same page
