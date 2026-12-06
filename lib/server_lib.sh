@@ -22,8 +22,12 @@ okm()  { printf '    ok: %s\n' "$*"; }
 wrn()  { printf '    !!: %s\n' "$*"; }
 fail() { printf '!! %s\n' "$*" >&2; exit 1; }
 trap 'printf "!! ОШИБКА на шаге «%s» (строка %s)\n" "$STEP" "$LINENO" >&2' ERR
-# never leave the VPN down: if we stopped x-ui and then failed, start it again
-trap 'if [ "$XUI_STOPPED" = 1 ]; then systemctl start x-ui >/dev/null 2>&1 || true; fi' EXIT
+# never leave the VPN down (if we stopped x-ui and then failed, start it again) nor a setup API token behind
+vr_on_exit() {
+  if [ "$XUI_STOPPED" = 1 ]; then systemctl start x-ui >/dev/null 2>&1 || true; fi
+  if [ "${TOK_OPEN:-0}" = 1 ]; then xui_tokens_drop >/dev/null 2>&1 || true; fi
+}
+trap vr_on_exit EXIT
 xui_stop()  { systemctl stop x-ui; XUI_STOPPED=1; }
 xui_start() { systemctl start x-ui; XUI_STOPPED=0; }
 gost_on()   { [ "$GOST_ENABLED" = yes ]; }
@@ -76,32 +80,65 @@ port_ours_or_free() { # PORT — fail if a foreign program (not Caddy/Xray/x-ui/
   fail "порт $1 на сервере уже занят другой программой ($(printf '%s' "$o" | grep -oE 'users:\(\("[^"]+' | head -1 | cut -d'"' -f2)). Нужна чистая VPS"
 }
 s_preflight() {
-  local want
+  local want p
   step "Проверка VPS"
   [ -n "$XR_BIN" ] || fail "архитектура $ARCH не поддерживается (нужна amd64 или arm64)"
   want="$(meta ARCH)"
   if [ -n "$want" ] && [ "$want" != "$ARCH" ]; then fail "архитектура VPS — $ARCH, а копия — с сервера $want. Нужна VPS $want"; fi
   command -v systemctl >/dev/null && command -v apt-get >/dev/null || fail "нужна Ubuntu/Debian с systemd"
   port_ours_or_free 80; port_ours_or_free 443
-  if gost_on; then port_ours_or_free "$GOST_PORT"; fi
+  for p in $(backup_proxy_ports); do port_ours_or_free "$p"; done
   okm "$(. /etc/os-release; echo "${PRETTY_NAME:-?}"), $ARCH"
 }
 
 s_packages() {
   step "Пакеты"
-  local pk="curl ca-certificates gnupg jq sqlite3 ufw unzip openssl"
-  if gost_on && ! command -v docker >/dev/null; then pk="$pk docker.io"; fi
+  local pk="curl ca-certificates gnupg jq sqlite3 ufw unzip openssl" proxies=no
+  if backup_has_proxies; then proxies=yes; fi
+  if [ "$proxies" = yes ] && ! command -v docker >/dev/null; then pk="$pk docker.io"; fi
   apt_run update
   # shellcheck disable=SC2086
   apt_run install -y $pk
-  if gost_on; then
+  if [ "$proxies" = yes ]; then
     systemctl enable --now docker >/dev/null 2>&1 || true
     command -v docker >/dev/null || fail "Docker не установился"
   fi
   okm "$pk"
 }
 
-gost_run() { # IMAGE PUBLISHED_CONTAINER_PORT ARG... — (re)create the GOST container on GOST_PORT
+# ------------------------------------------------------------------ proxies (proxy.sh): Docker containers apart from the VPN
+# Each is named vr-proxy-<kind> and labelled vps-reality.proxy=<kind>; GOST of the first kit version is gost-server-<port>.
+proxy_containers() {
+  command -v docker >/dev/null 2>&1 || return 0
+  { docker ps -a --filter label=vps-reality.proxy --format '{{.Names}}'; docker ps -a --format '{{.Names}}' | grep -E '^gost-server' || true; } 2>/dev/null | sort -u
+}
+proxy_kind() { # NAME
+  local k; k="$(docker inspect -f '{{index .Config.Labels "vps-reality.proxy"}}' "$1" 2>/dev/null || true)"
+  case "$k" in ''|'<no value>') case "$1" in gost-server*) k=gost ;; *) k="" ;; esac ;; esac
+  printf '%s' "$k"
+}
+proxy_ports() { # NAME — its published host ports as PORT/PROTO, one per line
+  docker inspect "$1" 2>/dev/null | jq -r '.[0].HostConfig.PortBindings // {} | to_entries[] | .key as $k | .value[]? | "\(.HostPort)/\($k | split("/")[1] // "tcp")"' 2>/dev/null || true
+}
+backup_proxy_ports() { # host ports the proxies in the backup will need
+  local f
+  for f in "$B"/proxies/*.json; do
+    if [ -s "$f" ]; then jq -r '.ports // {} | to_entries[] | .value[]? | .HostPort' "$f" 2>/dev/null || true; fi
+  done
+  if [ -s "$B/gost/ports.json" ]; then jq -r '(. // {}) | to_entries[] | .value[]? | .HostPort' "$B/gost/ports.json" 2>/dev/null || true; fi
+}
+backup_has_proxies() { ls "$B"/proxies/*.json >/dev/null 2>&1 || [ -s "$B/gost/cmd.json" ]; }
+docker_ready() { # Docker for the proxies, installed on first use
+  if ! command -v docker >/dev/null 2>&1; then
+    step "Docker (для прокси)"
+    apt_run update
+    apt_run install -y docker.io
+  fi
+  systemctl enable --now docker >/dev/null 2>&1 || true
+  command -v docker >/dev/null 2>&1 || fail "Docker не установился"
+}
+
+gost_run() { # IMAGE PUBLISHED_CONTAINER_PORT ARG... — (re)create the GOST container on GOST_PORT (backups of the first kit version)
   local name="gost-server-$GOST_PORT" img="$1" pub="$2"; shift 2
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker run -d --name "$name" --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 \
@@ -219,19 +256,54 @@ xui_installer() { # USER PASS BASEPATH — the pinned 3X-UI installer, non-inter
 }
 xui_present() { [ -x /usr/local/x-ui/x-ui ] && systemctl cat x-ui.service >/dev/null 2>&1; }
 
+# ------------------------------------------------------------------ 3X-UI API (admin token, localhost only)
+TOK=""; TOK_NAME=""; TOK_OPEN=0; API=""; API_K=""
+xset() { sqlite3 "$XDB" "select value from settings where key='$1';" 2>/dev/null | head -1 || true; }   # a panel setting
+# shellcheck disable=SC2086
+api()   { curl -sS $API_K --max-time 30 -H "Authorization: Bearer $TOK" "$@"; }
+apij()  { local u="$1"; shift; api -X POST -H 'Content-Type: application/json' -d "$1" "$u"; }   # URL JSON
+need_ok() { jq -e '.success == true' >/dev/null 2>&1 <<<"$1" || fail "$2: $(jq -r '.msg // "нет ответа"' <<<"$1" 2>/dev/null || printf 'нет ответа')"; }
+xui_api_url() { # API of the running panel: port, base path and TLS from its own settings
+  local port base scheme=http
+  port="$(xset webPort)"; base="$(xset webBasePath)"
+  if [ -n "$(xset webCertFile)" ]; then scheme=https; API_K=-k; fi
+  base="/${base#/}"; base="${base%/}/"
+  API="$scheme://127.0.0.1:${port:-$XUI_API_PORT}${base}panel/api"
+}
+xui_token() { # an admin API token: the installer leaves one in install-result.env; otherwise the CLI issues one
+  TOK="$(sed -n 's/^XUI_API_TOKEN=//p' /etc/x-ui/install-result.env 2>/dev/null | head -1 | tr -d "'\"" || true)"; TOK_NAME=install
+  if [ -n "$TOK" ] && [ "$(api -o /dev/null -w '%{http_code}' "$API/inbounds/list" 2>/dev/null || true)" = 200 ]; then TOK_OPEN=1; return 0; fi
+  TOK_NAME=vr-setup
+  TOK="$(/usr/local/x-ui/x-ui setting -getApiToken -tokenName "$TOK_NAME" -tokenScope admin 2>/dev/null | grep -oE 'apiToken: .+' | awk '{print $2}' | head -1 || true)"
+  [ -n "$TOK" ] || fail "не удалось получить токен API 3X-UI"
+  TOK_OPEN=1
+}
+xui_tokens_drop() { # setup tokens go away (admin keys nobody needs); ours last: deleting it ends our API access
+  local tid
+  for tid in $(api "$API/setting/apiTokens" | jq -r --arg n "$TOK_NAME" \
+      '[.obj[]? | select(.name == "install" or .name == "cli-fallback" or .name == "vr-setup")] | sort_by(.name == $n) | .[].id' 2>/dev/null); do
+    apij "$API/setting/apiTokens/delete/$tid" '{"expectedScope":"admin"}' >/dev/null 2>&1 || true
+  done
+  rm -f /etc/x-ui/install-result.env
+  TOK_OPEN=0
+}
+reality_inbound_id() { sqlite3 "$XDB" "select id from inbounds where enable=1 and protocol='vless' and (CASE WHEN json_valid(stream_settings) THEN json_extract(stream_settings,'\$.security') END)='reality' order by id limit 1;" 2>/dev/null || true; }
+
 # ------------------------------------------------------------------ firewall
 arm_deadman() { # MINUTES — UFW switches itself off unless the computer confirms that a fresh SSH login works
   systemctl stop vr-ufw-deadman.timer >/dev/null 2>&1 || true
   systemctl reset-failed vr-ufw-deadman.service vr-ufw-deadman.timer >/dev/null 2>&1 || true
   systemd-run --quiet --unit=vr-ufw-deadman --on-active="${1}min" "$(command -v ufw)" disable
 }
-s_ufw() { # SSH, 80, GOST (if on), every enabled inbound port from the DB (tcp+udp), plus EXTRA_UFW_PORTS
-  local p ports label="22, 80"; ports="$(inbound_ports)"
-  if gost_on; then label="$label, GOST $GOST_PORT"; fi
+s_ufw() { # SSH, 80, every enabled inbound port from the DB (tcp+udp), the proxies' ports, plus EXTRA_UFW_PORTS
+  local p c ports pp="" label="22, 80"; ports="$(inbound_ports)"
+  for c in $(proxy_containers); do pp="$pp $(proxy_ports "$c" | tr '\n' ' ')"; done
+  pp="$(printf '%s' "$pp" | tr -s ' ' | sed 's/^ //; s/ $//')"
+  if [ -n "$pp" ]; then label="$label, прокси: $pp"; fi
   step "Фаервол UFW: $label, Xray: ${ports:-?}${EXTRA_UFW_PORTS:+, SSH через TLS: $EXTRA_UFW_PORTS}"
   ufw allow 22/tcp comment 'SSH' >/dev/null
   ufw allow 80/tcp comment 'Caddy: certificates (HTTP-01) and http->https' >/dev/null
-  if gost_on; then ufw allow "$GOST_PORT/tcp" comment 'GOST' >/dev/null; fi
+  for p in $pp; do ufw allow "$p" comment 'proxy (proxy.sh)' >/dev/null; done
   for p in $ports; do ufw allow "$p" comment 'Xray inbound' >/dev/null; done
   for p in $EXTRA_UFW_PORTS; do ufw allow "$p/tcp" comment 'SSH over TLS (restore)' >/dev/null; done
   ufw default deny incoming >/dev/null
@@ -244,14 +316,18 @@ s_ufw() { # SSH, 80, GOST (if on), every enabled inbound port from the DB (tcp+u
 
 # ------------------------------------------------------------------ self check
 s_selfcheck() {
-  local ip bad=0 rp sp sid raw body code d f end
+  local ip bad=0 rp sp sid raw body code d f end c k p
   ip="${NEW_IP:-$(server_ip)}"; rp="$(reality_port)"; rp="${rp:-443}"
   step "Самопроверка на сервере ($ip)"
   chk() { local name="$1"; shift; if "$@" >/dev/null 2>&1; then okm "$name"; else printf '    FAIL: %s\n' "$name"; bad=$((bad + 1)); fi; }
   chk "Xray (Reality) слушает :$rp"              listening "$rp"
   chk "Caddy слушает 127.0.0.1:7443"             listening 7443 127.0.0.1
   chk "Caddy слушает :80"                        listening 80
-  if gost_on; then chk "GOST слушает :$GOST_PORT" listening "$GOST_PORT"; fi
+  for c in $(proxy_containers); do
+    k="$(proxy_kind "$c")"
+    chk "прокси ${k:-$c}: контейнер $c работает" test "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" = true
+    for p in $(proxy_ports "$c"); do chk "прокси ${k:-$c} слушает :${p%/*}" listening "${p%/*}"; done
+  done
   chk "панель 3X-UI — только на 127.0.0.1:2053"  listening 2053 127.0.0.1
   chk "подписки — только на 127.0.0.1:2096"      listening 2096 127.0.0.1
   chk "служба caddy"                             systemctl is-active --quiet caddy
@@ -260,12 +336,16 @@ s_selfcheck() {
   chk "сайт-заглушка через Xray :$rp (так его видят снаружи): HTTP $code" test "$code" = 200
   sp="$(sqlite3 "$XDB" "select value from settings where key='subPath';" 2>/dev/null || true)"
   sid="$(sqlite3 "$XDB" "select sub_id from clients where enable=1 and ifnull(sub_id,'')<>'' order by id limit 1;" 2>/dev/null || true)"
-  raw="$(curl -sS --max-time 10 --resolve "$DOMAIN_SUB:$rp:$ip" "https://$DOMAIN_SUB:$rp$sp$sid" 2>/dev/null || true)"
-  body="$(printf '%s' "$raw" | base64 -d 2>/dev/null || true)"
-  has "$body" 'vless://' || body="$raw"
-  chk "подписка на $DOMAIN_SUB отдаёт ссылки vless://"  has "$body" 'vless://'
-  chk "в ссылках домен VPN $DOMAIN_SNI"                 has "$body" "sni=$DOMAIN_SNI"
-  if [ -n "$NEW_IP" ]; then chk "в ссылках адрес $NEW_IP" has "$body" "@$NEW_IP:"; fi
+  if [ -z "$sid" ]; then
+    okm "людей пока нет — ссылки подписки проверю, когда появятся (./clients.sh)"
+  else
+    raw="$(curl -sS --max-time 10 --resolve "$DOMAIN_SUB:$rp:$ip" "https://$DOMAIN_SUB:$rp$sp$sid" 2>/dev/null || true)"
+    body="$(printf '%s' "$raw" | base64 -d 2>/dev/null || true)"
+    has "$body" 'vless://' || body="$raw"
+    chk "подписка на $DOMAIN_SUB отдаёт ссылки vless://"  has "$body" 'vless://'
+    chk "в ссылках домен VPN $DOMAIN_SNI"                 has "$body" "sni=$DOMAIN_SNI"
+    if [ -n "$NEW_IP" ]; then chk "в ссылках адрес $NEW_IP" has "$body" "@$NEW_IP:"; fi
+  fi
   for d in "$DOMAIN_SNI" "$DOMAIN_SUB"; do
     f="$(cert_file "$d")"
     if [ -n "$f" ]; then
@@ -275,6 +355,6 @@ s_selfcheck() {
   done
   if ufw status 2>/dev/null | grep -q '^Status: active'; then okm "фаервол UFW включён"; else wrn "фаервол UFW выключен"; fi
   if [ -s /usr/local/x-ui/internal/web/dist/subpage.html ]; then okm "на странице подписки в «Приложениях» есть Karing"
-  else wrn "страница подписки штатная, без Karing"; fi
+  elif [ -n "$sid" ]; then wrn "страница подписки штатная, без Karing"; fi
   if [ "$bad" -eq 0 ]; then okm "все проверки пройдены"; else printf '!! не прошло проверок: %s\n' "$bad" >&2; exit 2; fi
 }

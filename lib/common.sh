@@ -131,7 +131,8 @@ resolve_backup() {
   [ -d "$B" ] || die "Нет резервной копии: $B (сначала запустите backup.sh)"
   B="$(cd "$B" && pwd -P)"
   local f need="meta.env SHA256SUMS x-ui/x-ui.db caddy/Caddyfile caddy/caddy-data.tgz decoy.tgz"
-  if [ "$(meta_get GOST_ENABLED "$B/meta.env")" != no ]; then need="$need gost/cmd.json gost/image gost/ports.json"; fi
+  # GOST in a backup of the first kit version (newer ones keep every proxy in proxies/, covered by SHA256SUMS)
+  if [ -s "$B/gost/cmd.json" ] || [ "$(meta_get GOST_ENABLED "$B/meta.env")" = yes ]; then need="$need gost/cmd.json gost/image gost/ports.json"; fi
   for f in $need; do [ -s "$B/$f" ] || die "В копии $B нет файла $f"; done
   sums_ok "$B" || die "Копия $B повреждена: контрольные суммы не сходятся"
 }

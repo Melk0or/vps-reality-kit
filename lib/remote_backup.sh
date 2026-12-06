@@ -1,12 +1,11 @@
 #!/bin/bash
 # Runs ON THE SERVER (piped by backup.sh via `ssh ... bash -s`).
 # Writes a consistent snapshot of the VPN stack as tar.gz to stdout. Does not stop or change any service.
-# GOST_ENABLED (yes|no) comes from config.env on the computer; without it GOST is detected.
+# Proxies (proxy.sh) are found by their label, so nothing about them has to come from the computer.
 set -Eeuo pipefail
 umask 077
-GOST_ENABLED="${GOST_ENABLED:-auto}"
 W="$(mktemp -d /root/.vr-backup.XXXXXX)"; trap 'rm -rf "$W"' EXIT
-mkdir -p "$W/x-ui" "$W/caddy" "$W/systemd" "$W/gost"
+mkdir -p "$W/x-ui" "$W/caddy" "$W/systemd" "$W/proxies"
 
 command -v sqlite3 >/dev/null || { echo "sqlite3 is missing on the server (apt-get install sqlite3)" >&2; exit 1; }
 
@@ -27,22 +26,19 @@ tar -C /var/www -czf "$W/decoy.tgz" decoy
 mods="$(caddy list-modules 2>/dev/null || true)"
 if grep -q '^dns\.providers\.' <<<"$mods"; then CADDY_CUSTOM=yes; else CADDY_CUSTOM=no; fi
 
-# GOST container: image, args (contain the proxy login:password), port mapping
-C=""
-if [ "$GOST_ENABLED" != no ] && command -v docker >/dev/null 2>&1; then
-  C="$(docker ps --filter status=running --format '{{.Names}}' | grep -E '^gost-server' | head -1 || true)"
-  [ -n "$C" ] || C="$(docker ps -a --format '{{.Names}}' | grep -E '^gost-server' | head -1 || true)"
-fi
-if [ "$GOST_ENABLED" = yes ] && [ -z "$C" ]; then echo "GOST container not found (GOST is on in config.env)" >&2; exit 1; fi
-if [ -n "$C" ]; then
-  GOST_ENABLED=yes
-  docker inspect "$C" --format '{{json .Config.Cmd}}' > "$W/gost/cmd.json"
-  docker inspect "$C" --format '{{.Config.Image}}' > "$W/gost/image"
-  docker inspect "$C" --format '{{json .HostConfig.PortBindings}}' > "$W/gost/ports.json"
-  # digest of the image the container actually runs (the tag may point to a newer pull)
-  docker image inspect "$(docker inspect "$C" --format '{{.Image}}')" --format '{{index .RepoDigests 0}}' > "$W/gost/digest" 2>/dev/null || : > "$W/gost/digest"
-else
-  GOST_ENABLED=no
+# Proxies (proxy.sh): every container labelled vps-reality.proxy, plus GOST of the first kit version (gost-server-*).
+# Saved as they run: image and its digest, arguments (logins and secrets are inside), published ports, kind.
+PROXIES=""
+if command -v docker >/dev/null 2>&1; then
+  for C in $( { docker ps -a --filter label=vps-reality.proxy --format '{{.Names}}'; docker ps -a --format '{{.Names}}' | grep -E '^gost-server' || true; } | sort -u ); do
+    kind="$(docker inspect -f '{{index .Config.Labels "vps-reality.proxy"}}' "$C" 2>/dev/null || true)"
+    case "$kind" in ''|'<no value>') kind=gost ;; esac
+    digest="$(docker image inspect "$(docker inspect -f '{{.Image}}' "$C")" -f '{{index .RepoDigests 0}}' 2>/dev/null || true)"
+    docker inspect "$C" | jq -c --arg kind "$kind" --arg digest "$digest" \
+      '.[0] | {name: (.Name | ltrimstr("/")), kind: $kind, image: .Config.Image, digest: $digest, cmd: (.Config.Cmd // []), ports: (.HostConfig.PortBindings // {})}' \
+      > "$W/proxies/$C.json"
+    PROXIES="$PROXIES $C"
+  done
 fi
 
 ufw show added > "$W/ufw-added.txt" 2>/dev/null || true
@@ -59,8 +55,7 @@ XR="$(ls /usr/local/x-ui/bin/xray-linux-* 2>/dev/null | grep -v '\.' | head -1 |
   echo "CADDY_VERSION=$(caddy version | awk '{print $1}')"
   echo "CADDY_SHA256=$(sha256sum "$(readlink -f /usr/bin/caddy)" | cut -d' ' -f1)"
   echo "CADDY_CUSTOM=$CADDY_CUSTOM"
-  echo "GOST_ENABLED=$GOST_ENABLED"
-  echo "GOST_CONTAINER=$C"
+  echo "PROXIES=${PROXIES# }"
   echo "SUB_PATH=$(sqlite3 "$W/x-ui/x-ui.db" "select value from settings where key='subPath';")"
   echo "PANEL_BASE=$(sqlite3 "$W/x-ui/x-ui.db" "select value from settings where key='webBasePath';")"
   echo "CLIENTS=$(sqlite3 "$W/x-ui/x-ui.db" "select count(*) from clients;")"

@@ -13,7 +13,7 @@ OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
 ST="$(mktemp -d "${TMPDIR:-/tmp}/vr-pack.XXXXXX")"; trap 'rm -rf "$ST"' EXIT
 mkdir "$ST/$NAME"
 # allowlist: exactly these files and folders, nothing else from the working folder
-for f in README.md LICENSE install.sh backup.sh restore.sh pack.sh config.env.example .gitignore lib; do
+for f in README.md LICENSE install.sh clients.sh proxy.sh backup.sh restore.sh pack.sh config.env.example .gitignore .gitattributes lib; do
   [ -e "$K/$f" ] || { echo "Нет $f — набор неполный" >&2; exit 1; }
   cp -R "$K/$f" "$ST/$NAME/"
 done

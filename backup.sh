@@ -39,7 +39,7 @@ ts="$(date '+%Y-%m-%d_%H%M%S')"
 dest="$VR_BACKUPS/$ts"; tmp="$VR_BACKUPS/.partial-$ts"
 trap 'rm -rf "$tmp" "$VR_ARTIFACTS/.caddy.part" "$VR_ARTIFACTS/.inst.part"' EXIT
 mkdir -p "$tmp"
-vssh_t 900 "GOST_ENABLED=$GOST_ENABLED bash -s" < "$VR_LIB/remote_backup.sh" > "$tmp/stream.tgz" || fail "Снимок с сервера не получен"
+vssh_t 900 "bash -s" < "$VR_LIB/remote_backup.sh" > "$tmp/stream.tgz" || fail "Снимок с сервера не получен"
 tar -xzf "$tmp/stream.tgz" -C "$tmp" 2>/dev/null || fail "Архив снимка повреждён"
 rm -f "$tmp/stream.tgz"
 sums_ok "$tmp" || fail "Контрольные суммы снимка не сошлись"

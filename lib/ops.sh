@@ -6,6 +6,7 @@ R_NEW_IP=""; R_SNI=""; R_OLD_SNI=""; R_EXTRA_PORTS=""; R_XUI_VERSION=""; R_XRAY_
 
 confirm() {
   if [ "$YES" = 1 ] || [ "$DRY" = 1 ]; then return 0; fi
+  if declare -F ui_confirm >/dev/null 2>&1; then ui_confirm CONFIRM "$1" n && return 0; die "Отменено"; fi
   local a=""; printf '%s [y/N] ' "$1"; read -r a </dev/tty || die "Нужен терминал для подтверждения (или --yes)"
   case "$a" in y|Y|yes|д|Д|да|Да|ДА) return 0 ;; esac
   die "Отменено"

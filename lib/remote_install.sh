@@ -1,7 +1,8 @@
 #!/bin/bash
-# Runs ON THE SERVER as root: first install on a clean Ubuntu/Debian VPS. install.sh uploads it together with
-# server_lib.sh, Caddyfile (rendered), decoy/ (rendered), secrets.env and artifacts/x-ui-install.sh, then starts it
-# detached (systemd-run). Re-running is safe: every step checks what is already there.
+# Runs ON THE SERVER as root: first install of the VPN on a clean Ubuntu/Debian VPS — Caddy with the decoy site,
+# 3X-UI with the REALITY inbound, firewall. People come later (clients.sh), proxies too (proxy.sh).
+# install.sh uploads it together with server_lib.sh, subpage-extras.sh, Caddyfile and decoy/ (rendered), secrets.env
+# and artifacts/x-ui-install.sh, then starts it detached (systemd-run). Re-running is safe: every step checks first.
 # The domains must already point at this server: Let's Encrypt checks that before it issues the certificates.
 # Exit codes: 0 ok, 2 installed but some self-checks failed, anything else = failed.
 MODE="${1:-install}"
@@ -10,22 +11,11 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/server_lib.sh"
 CERT_TRIES="${VR_CERT_TRIES:-100}"     # a new certificate usually takes under a minute; wait up to 5
 [ -s "$HERE/secrets.env" ] || fail "нет secrets.env"
-# secrets.env is written by install.sh on the owner's computer: XUI_USER XUI_PASS XUI_PATH SUB_PATH
-# GOST_USER GOST_PASS CLIENTS ("name:uuid:subId ...") DECOY_DATE
+# secrets.env is written by install.sh on the owner's computer: XUI_USER XUI_PASS XUI_PATH SUB_PATH DECOY_DATE
 # shellcheck disable=SC1091
 . "$HERE/secrets.env"
-: "${NEW_IP:?}" "${XUI_USER:?}" "${XUI_PASS:?}" "${XUI_PATH:?}" "${SUB_PATH:?}" "${CLIENTS:?}"
+: "${NEW_IP:?}" "${XUI_USER:?}" "${XUI_PASS:?}" "${XUI_PATH:?}" "${SUB_PATH:?}"
 [ "$MODE" = install ] || fail "неизвестный режим $MODE"
-
-i_gost() {
-  local name="gost-server-$GOST_PORT"
-  gost_on || return 0
-  : "${GOST_USER:?}" "${GOST_PASS:?}"
-  step "GOST на :$GOST_PORT"
-  if docker ps --format '{{.Names}}' | grep -qx "$name"; then okm "уже работает"; return 0; fi
-  timeout 600 docker pull -q gogost/gost:latest >/dev/null || fail "не скачался образ gogost/gost"
-  gost_run gogost/gost:latest 443/tcp -L "http+wss://$GOST_USER:$GOST_PASS@:443"
-}
 
 i_caddy() {
   step "Caddy, сайт-заглушка, сертификаты Let's Encrypt"
@@ -44,23 +34,10 @@ i_caddy() {
   okm "$(caddy version | cut -d' ' -f1), сертификаты получены"
 }
 
-TOK=""; TOK_NAME=""; API=""
-api()   { curl -sS --max-time 30 -H "Authorization: Bearer $TOK" "$@"; }
-apij()  { local u="$1"; shift; api -X POST -H 'Content-Type: application/json' -d "$1" "$u"; }   # URL JSON
-need_ok() { jq -e '.success == true' >/dev/null 2>&1 <<<"$1" || fail "$2: $(jq -r '.msg // "нет ответа"' <<<"$1" 2>/dev/null || printf 'нет ответа')"; }
-
-xui_token() { # an admin API token: the installer leaves one in install-result.env; otherwise the CLI issues one
-  TOK="$(sed -n 's/^XUI_API_TOKEN=//p' /etc/x-ui/install-result.env 2>/dev/null | head -1 | tr -d "'\"" || true)"; TOK_NAME=install
-  if [ -n "$TOK" ] && [ "$(api -o /dev/null -w '%{http_code}' "$API/inbounds/list" 2>/dev/null || true)" = 200 ]; then return 0; fi
-  TOK_NAME=vr-setup
-  TOK="$(/usr/local/x-ui/x-ui setting -getApiToken -tokenName "$TOK_NAME" -tokenScope admin 2>/dev/null | grep -oE 'apiToken: .+' | awk '{print $2}' | head -1 || true)"
-  [ -n "$TOK" ] || fail "не удалось получить токен API 3X-UI"
-}
-
 i_xui() {
-  local r all new iid keys priv pub sid1 sid2 stream body c name rest uuid subid tid
+  local r all new iid keys priv pub sid1 sid2 stream body
   local sniff='{"enabled":true,"destOverride":["http","tls","quic","fakedns"],"metadataOnly":false,"routeOnly":false}'
-  step "3X-UI ${XUI_VERSION:-?}: панель, подключение Reality, клиенты, подписки"
+  step "3X-UI ${XUI_VERSION:-?}: панель, подключение Reality, подписки"
   if ! xui_present; then xui_installer "$XUI_USER" "$XUI_PASS" "$XUI_PATH"; fi
   # credentials and path from secrets.env win (also on a re-run over an existing panel)
   /usr/local/x-ui/x-ui setting -username "$XUI_USER" -password "$XUI_PASS" -webBasePath "/$XUI_PATH/" >/dev/null
@@ -98,27 +75,12 @@ i_xui() {
         settings:"{\"clients\":[],\"decryption\":\"none\",\"fallbacks\":[]}",
         streamSettings:$st,sniffing:$sn,shareAddrStrategy:"custom",shareAddr:$ip}')"
     r="$(apij "$API/inbounds/add" "$body")"; need_ok "$r" "3X-UI не создал подключение Reality"
-    iid="$(jq -r .obj.id <<<"$r")"
     okm "подключение VLESS + Reality: порт 443, домен $DOMAIN_SNI, отпечаток firefox"
   else
     okm "подключение Reality уже есть"
   fi
 
-  for c in $CLIENTS; do
-    name="${c%%:*}"; rest="${c#*:}"; uuid="${rest%%:*}"; subid="${rest#*:}"
-    if api "$API/clients/get/$name" | jq -e '.success == true and .obj != null' >/dev/null 2>&1; then okm "клиент $name уже есть"; continue; fi
-    body="$(jq -cn --arg e "$name" --arg u "$uuid" --arg s "$subid" --argjson iid "$iid" \
-      '{client:{email:$e,id:$u,flow:"xtls-rprx-vision",subId:$s,enable:true,limitIp:0,totalGB:0,expiryTime:0,tgId:0,comment:"",reset:0},inboundIds:[$iid]}')"
-    r="$(apij "$API/clients/add" "$body")"; need_ok "$r" "3X-UI не добавил клиента $name"
-    okm "клиент $name"
-  done
-
-  # setup tokens go away (admin keys nobody needs); ours last, since deleting it ends our API access
-  for tid in $(api "$API/setting/apiTokens" | jq -r --arg n "$TOK_NAME" \
-      '[.obj[]? | select(.name == "install" or .name == "cli-fallback" or .name == "vr-setup")] | sort_by(.name == $n) | .[].id'); do
-    apij "$API/setting/apiTokens/delete/$tid" '{"expectedScope":"admin"}' >/dev/null 2>&1 || true
-  done
-  rm -f /etc/x-ui/install-result.env
+  xui_tokens_drop
   ( umask 077; printf 'XUI_WEB_BASE_PATH=%s\nXUI_USERNAME=%s\nXUI_PASSWORD=%s\n' "$XUI_PATH" "$XUI_USER" "$XUI_PASS" > /root/x-ui-admin.txt )
 
   systemctl restart x-ui          # webListen/subListen take effect; Xray starts after Caddy (drop-in)
@@ -129,7 +91,6 @@ i_xui() {
 
 s_preflight
 s_packages
-i_gost
 i_caddy
 i_xui
 s_ufw

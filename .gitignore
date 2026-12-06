@@ -9,3 +9,4 @@ logs/
 private/
 .DS_Store
 ._*
+.tools/

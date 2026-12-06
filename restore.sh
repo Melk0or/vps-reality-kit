@@ -14,6 +14,8 @@ VR_HOME="$(cd "$(dirname "$0")" && pwd -P)"
 . "$VR_HOME/lib/dns.sh"
 # shellcheck source=lib/ops.sh
 . "$VR_HOME/lib/ops.sh"
+# shellcheck source=lib/ui.sh
+. "$VR_HOME/lib/ui.sh"
 
 usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 MODE="${1:-}"
@@ -61,7 +63,7 @@ summary() {
     "• Ссылки подписок у всех прежние. Приложения сами подтянут новые настройки при обновлении подписки;" \
     "  чтобы сразу — «Обновить подписку» в приложении." \
     "• Панель 3X-UI: https://$DOMAIN_SUB$base  (логин и пароль прежние)"
-  if gost_on; then echo "• GOST: $(gost_host):$GOST_PORT (параметры прежние)"; fi
+  if [ -n "${B:-}" ] && { [ -n "$(meta_get PROXIES "$B/meta.env")" ] || [ -s "$B/gost/cmd.json" ]; }; then echo "• Прокси — как были, с прежними параметрами (./proxy.sh list)"; fi
   echo "• Журнал этого запуска: $LOGFILE"
 }
 

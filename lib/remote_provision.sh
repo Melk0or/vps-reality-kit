@@ -13,13 +13,35 @@ if ! declare -F s_selfcheck >/dev/null 2>&1; then
   . "$HERE/server_lib.sh"
 fi
 
-s_gost() { # GOST from the backup: same image, same arguments (login/password inside), same published port
+s_proxies() { # proxies from the backup (proxy.sh), each recreated as it ran: same image, arguments and ports
+  local f name kind img digest
+  local -a args=() ports=()
+  if ! ls "$B"/proxies/*.json >/dev/null 2>&1; then s_gost_v1; return; fi
+  docker_ready
+  for f in "$B"/proxies/*.json; do
+    name="$(jq -r .name "$f")"; kind="$(jq -r '.kind // "?"' "$f")"
+    img="$(jq -r .image "$f")"; digest="$(jq -r '.digest // ""' "$f")"
+    step "Прокси $kind (контейнер $name)"
+    if docker ps --format '{{.Names}}' | grep -qx "$name"; then okm "уже работает"; continue; fi
+    if [ -n "$digest" ] && timeout 600 docker pull -q "$digest" >/dev/null 2>&1; then img="$digest"
+    else timeout 600 docker pull -q "$img" >/dev/null || fail "не скачался образ $img"; fi
+    mapfile -t args < <(jq -r '.cmd[]?' "$f")
+    mapfile -t ports < <(jq -r '.ports | to_entries[] | .key as $k | .value[]? | "-p", "\(.HostPort):\($k)"' "$f")
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker run -d --name "$name" --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 \
+      --label "vps-reality.proxy=$kind" "${ports[@]}" "$img" "${args[@]}" >/dev/null
+    sleep 3
+    [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ] || fail "контейнер $name не запустился (docker logs $name)"
+    okm "$kind работает"
+  done
+}
+s_gost_v1() { # a backup of the first kit version: GOST only, in gost/ (container gost-server-<port>)
   local name="gost-server-$GOST_PORT" img digest pub
   local -a args=()
-  gost_on || return 0
+  [ -s "$B/gost/cmd.json" ] || return 0
+  docker_ready
   step "GOST на :$GOST_PORT (контейнер $name)"
   if docker ps --format '{{.Names}}' | grep -qx "$name"; then okm "уже работает"; return 0; fi
-  [ -s "$B/gost/cmd.json" ] || fail "в копии нет параметров GOST (в config.env GOST включён, а в копии его нет)"
   img="$(cat "$B/gost/image")"; digest="$(cat "$B/gost/digest" 2>/dev/null || true)"
   if [ -n "$digest" ] && timeout 600 docker pull -q "$digest" >/dev/null 2>&1; then img="$digest"
   else timeout 600 docker pull -q "$img" >/dev/null || fail "не скачался образ $img"; fi
@@ -154,7 +176,7 @@ s_new_sni() {
 case "$MODE" in
   new-server)
     [ -n "$NEW_IP" ] || fail "NEW_IP не задан"
-    s_preflight; s_packages; s_gost; s_caddy; s_xui; s_ufw; s_selfcheck ;;
+    s_preflight; s_packages; s_proxies; s_caddy; s_xui; s_ufw; s_selfcheck ;;
   new-ip)
     [ -n "$NEW_IP" ] || fail "NEW_IP не задан"
     s_new_ip; s_selfcheck ;;

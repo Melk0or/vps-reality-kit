@@ -1,9 +1,10 @@
 #!/bin/bash
 # Первая установка VPN-сервера с нуля. Запускается один раз из этой папки:
-#   ./install.sh             вопросы → DNS → настройка сервера → первая копия → ежедневная копия по расписанию
+#   ./install.sh             вопросы → DNS → VPN на сервере → первая копия → меню «Что ещё сделать?»
 #   ./install.sh --dry-run   только вопросы и проверки (доступ к серверу, DNS); ничего не меняется
-# Получится: VLESS + Reality на 443 (маскировка под собственный сайт-заглушку), панель 3X-UI и подписки
-# на вашем домене, по желанию — прокси GOST для компьютера. Подробности — README.md.
+# Получится: VLESS + Reality на 443 (маскировка под собственный сайт-заглушку), панель 3X-UI и подписки на вашем
+# домене. Людей добавляет ./clients.sh, прокси (GOST для компьютера, MTProto для Telegram) ставит ./proxy.sh —
+# установка предложит и то и другое в конце. Подробности — README.md.
 set -u
 umask 077
 VR_HOME="$(cd "$(dirname "$0")" && pwd -P)"
@@ -13,13 +14,15 @@ VR_HOME="$(cd "$(dirname "$0")" && pwd -P)"
 . "$VR_HOME/lib/dns.sh"
 # shellcheck source=lib/ops.sh
 . "$VR_HOME/lib/ops.sh"
+# shellcheck source=lib/ui.sh
+. "$VR_HOME/lib/ui.sh"
 XUI_VERSION=v3.11.0        # проверенные версии; менять осознанно
 XRAY_VERSION=v26.11.9
 
 case "${1:-}" in
   --dry-run) DRY=1 ;;
   "") ;;
-  -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) die "Неизвестный аргумент $1 (см. ./install.sh --help)" ;;
 esac
 mkdir -p "$VR_LOGS" "$VR_PRIVATE"; chmod 700 "$VR_LOGS" "$VR_PRIVATE"
@@ -35,31 +38,26 @@ if is_wsl; then
   esac
 fi
 
-# ask VAR "Вопрос" [DEFAULT] [-s] — answer from the terminal; INSTALL_<VAR> in the environment answers it in advance
-ask() {
-  local __v="" __p="$2" __d="${3:-}" __pre="" __set=""
-  eval "__set=\${INSTALL_$1+x}; __pre=\${INSTALL_$1:-}"
-  if [ -n "$__set" ]; then   # answered in advance (an empty answer = the default / skip)
-    __v="$__pre"; [ -n "$__v" ] || __v="$__d"
-    if [ "${4:-}" = -s ]; then printf '%s: (задано заранее)\n' "$__p"; else printf '%s: %s\n' "$__p" "$__v"; fi
-  else
-    if [ -n "$__d" ]; then __p="$__p [$__d]"; fi
-    printf '%s: ' "$__p"
-    if [ "${4:-}" = -s ]; then IFS= read -rs __v </dev/tty || die "Нужен терминал"; echo; else IFS= read -r __v </dev/tty || die "Нужен терминал"; fi
-    [ -n "$__v" ] || __v="$__d"
-  fi
-  eval "$1=\$__v"
-}
-again()  { unset "INSTALL_$1"; }   # the answer given in advance did not fit: ask in the terminal
-yes_no() { local __a; ask "$1" "$2 (y/n)" "$3"; eval "__a=\$$1"; case "$__a" in y|Y|yes|д|Д|да|Да) return 0 ;; esac; return 1; }
+again() { unset "INSTALL_$1"; }   # an answer given in advance did not fit: ask in the terminal
 domain_q() { # VAR "Вопрос" [optional] — a full domain name
   local v
   while :; do
-    ask "$1" "$2"; eval "v=\$$1"; v="$(norm_domain "$v")"
+    ui_input "$1" "$2"; eval "v=\$$1"; v="$(norm_domain "$v")"
     if [ -z "$v" ] && [ "${3:-}" = optional ]; then eval "$1=''"; return 0; fi
     if is_fqdn "$v"; then eval "$1=\$v"; return 0; fi
     warn "Нужно полное имя домена, например notes.example.com или name.duckdns.org"; again "$1"
   done
+}
+sched_explain() {
+  cat <<'EOF'
+
+Ежедневная копия: каждый день в 13:17 этот компьютер сам заходит на сервер и сохраняет копию
+(люди и их ключи, настройки панели, сертификаты, прокси) в папку backups/. Если сервер умрёт или
+его заблокируют, restore.sh поднимет всё на новой VPS из последней копии — ссылки у людей не поменяются.
+EOF
+  if is_wsl; then echo "На Windows это задача в Планировщике заданий: она запускает WSL, и на несколько секунд открывается окно терминала."
+  elif [ "$OS" = Darwin ]; then echo "На Mac это задача launchd: если компьютер спал, копия снимется после пробуждения."
+  else echo "На Linux это строка в cron."; fi
 }
 
 # ------------------------------------------------------------------ questions
@@ -77,120 +75,66 @@ cat <<'EOF'
     или бесплатные имена DuckDNS. Лучше нейтральные — без «vpn» и «proxy» в названии.
     Третье, запасное, пригодится, если домен VPN заблокируют (можно не заводить);
   • доступ к DNS-записям этих доменов, чтобы направить их на сервер.
+Выбор — стрелками и Enter, Esc — выйти.
 
 EOF
-while :; do ask SERVER_IP "IP сервера"; is_ipv4 "$SERVER_IP" && break; warn "Это не IPv4-адрес"; again SERVER_IP; done
+while :; do ui_input SERVER_IP "IP сервера"; is_ipv4 "$SERVER_IP" && break; warn "Это не IPv4-адрес"; again SERVER_IP; done
 domain_q DOMAIN_SNI "Домен для VPN и сайта-заглушки"
 while :; do domain_q DOMAIN_SUB "Домен для подписки и панели"; [ "$DOMAIN_SUB" != "$DOMAIN_SNI" ] && break
   warn "Нужен другой домен, не $DOMAIN_SNI"; again DOMAIN_SUB; done
-while :; do domain_q DOMAIN_SPARE "Запасной домен для VPN (Enter — без него)" optional
+while :; do domain_q DOMAIN_SPARE "Запасной домен для VPN (пусто — без него)" optional
   { [ -z "$DOMAIN_SPARE" ] || { [ "$DOMAIN_SPARE" != "$DOMAIN_SNI" ] && [ "$DOMAIN_SPARE" != "$DOMAIN_SUB" ]; }; } && break
   warn "Запасной домен должен отличаться от двух первых"; again DOMAIN_SPARE; done
 
-GOST_ENABLED=no; GOST_PORT=8443; DOMAIN_GOST=""; LOCAL_GOST_PROXY=""
-echo
-echo "Кто будет направлять домены на сервер — сейчас и при переездах:"
-echo "  1) вы, у регистратора: скрипты покажут, какие записи прописать (подходит для любого домена)"
-echo "  2) скрипты, через DuckDNS — нужен токен со страницы duckdns.org"
-echo "  3) скрипты, через Cloudflare — нужен API-токен с правом Zone → DNS → Edit"
-echo "  4) скрипты, через вашу программу — она вызывается как «программа домен IP»"
 all_duck=yes
 for d in $DOMAIN_SNI $DOMAIN_SUB $DOMAIN_SPARE; do case "$d" in *.duckdns.org) ;; *) all_duck=no ;; esac; done
-def=1; if [ "$all_duck" = yes ]; then def=2; fi
-DNS_PROVIDER=""; DNS_HOOK=""; DNS_TOKEN=""
-while [ -z "$DNS_PROVIDER" ]; do
-  ask DNS_CHOICE "Выбор" "$def"
-  case "$DNS_CHOICE" in
-    1) DNS_PROVIDER=manual ;;
-    2) DNS_PROVIDER=duckdns ;;
-    3) DNS_PROVIDER=cloudflare ;;
-    4) DNS_PROVIDER=hook ;;
-    *) warn "Нужно число от 1 до 4"; again DNS_CHOICE ;;
-  esac
-done
+def=manual; if [ "$all_duck" = yes ]; then def=duckdns; fi
+DNS_HOOK=""; DNS_TOKEN=""
+ui_choose DNS_PROVIDER "Кто будет направлять домены на сервер — сейчас и при переездах?" "$def" \
+  "manual|Вы сами, у регистратора — скрипты покажут, какие записи прописать (любой домен)" \
+  "duckdns|Скрипты, через DuckDNS — нужен токен со страницы duckdns.org" \
+  "cloudflare|Скрипты, через Cloudflare — нужен API-токен с правом Zone → DNS → Edit" \
+  "hook|Скрипты, через вашу программу — она вызывается как «программа домен IP»"
 case "$DNS_PROVIDER" in
   duckdns)
     if [ "$all_duck" = no ]; then warn "Не все домены на duckdns.org — для остальных скрипты покажут, что прописать вручную"; fi
-    while :; do ask DNS_TOKEN "Токен DuckDNS (ввод не отображается)" "" -s
+    while :; do ui_input DNS_TOKEN "Токен DuckDNS" "" -s
       printf '%s' "$DNS_TOKEN" | grep -Eq '^[0-9a-fA-F-]{30,40}$' && break
       warn "Не похоже на токен DuckDNS (он выглядит как 1a2b3c4d-…)"; again DNS_TOKEN; done ;;
   cloudflare)
     perl -MJSON::PP -e 1 2>/dev/null || die "Для Cloudflare нужен perl с модулем JSON::PP"
-    while :; do ask DNS_TOKEN "API-токен Cloudflare (ввод не отображается)" "" -s
+    while :; do ui_input DNS_TOKEN "API-токен Cloudflare" "" -s
       printf '%s' "$DNS_TOKEN" | grep -Eq '^[A-Za-z0-9_-]{30,}$' && break
       warn "Не похоже на API-токен Cloudflare"; again DNS_TOKEN; done
     if dns_cloudflare_verify; then ok "Cloudflare принял токен"; else warn "Если токен неверный, записи придётся прописать вручную"; fi ;;
   hook)
-    while :; do ask DNS_HOOK "Путь к программе"
+    while :; do ui_input DNS_HOOK "Путь к программе"
       DNS_HOOK="$(abs_path "$DNS_HOOK")"
       [ -x "$DNS_HOOK" ] && break
       warn "Файл $DNS_HOOK не найден или не исполняемый (chmod +x)"; again DNS_HOOK; done ;;
 esac
 
-echo
-echo "GOST — отдельный прокси для компьютера (браузер, программы). Для VPN на телефонах не нужен."
-if yes_no GOST_Q "Поставить GOST?" n; then
-  GOST_ENABLED=yes
-  while :; do
-    ask GOST_PORT "Порт GOST на сервере" 8443
-    case "$GOST_PORT" in ''|*[!0-9]*) warn "Нужно число"; again GOST_PORT; continue ;; esac
-    case " 22 80 443 2053 2096 7443 9443 11111 62789 " in *" $GOST_PORT "*) warn "Порт $GOST_PORT занят схемой, выберите другой"; again GOST_PORT; continue ;; esac
-    [ "$GOST_PORT" -ge 1 ] && [ "$GOST_PORT" -le 65535 ] && break; warn "Порт от 1 до 65535"; again GOST_PORT
-  done
-  while :; do domain_q DOMAIN_GOST "Домен для GOST (Enter — тот же, что для подписки: $DOMAIN_SUB)" optional
-    { [ "$DOMAIN_GOST" != "$DOMAIN_SNI" ] && [ "$DOMAIN_GOST" != "$DOMAIN_SPARE" ]; } && break
-    warn "Для GOST не берите домен VPN или запасной"; again DOMAIN_GOST; done
-  if [ "$DOMAIN_GOST" = "$DOMAIN_SUB" ]; then DOMAIN_GOST=""; fi
-  while :; do ask LPORT "Порт прокси на этом компьютере" 8080
-    case "$LPORT" in ''|*[!0-9]*) warn "Нужно число"; again LPORT ;; *) break ;; esac; done
-  LOCAL_GOST_PROXY="127.0.0.1:$LPORT"
-fi
+ui_choose SETUP "Что ставим?" vpn \
+  "vpn|Только VPN — VLESS + Reality, панель 3X-UI и подписки" \
+  "proxy|VPN и прокси — после VPN выберете прокси: GOST для компьютера или MTProto для Telegram"
 
-echo
-while :; do
-  ask CLIENT_NAMES "Люди — имена через пробел, латиницей (у каждого будет своя ссылка)" me
-  bad=""; seen=" "
-  for n in $CLIENT_NAMES; do
-    printf '%s' "$n" | grep -Eq '^[A-Za-z0-9_.-]{1,32}$' || bad="$bad $n"
-    case "$seen" in *" $n "*) bad="$bad $n(повтор)" ;; esac; seen="$seen$n "
-  done
-  [ -n "$CLIENT_NAMES" ] && [ -z "$bad" ] && break
-  warn "Не подходят:${bad:- пустой список} (только латиница, цифры, точка, дефис, подчёркивание)"; again CLIENT_NAMES
-done
-
-echo
-echo "Ежедневная копия сервера. Каждый день в 13:17 этот компьютер сам заходит на сервер и сохраняет копию"
-echo "(люди и их ключи, настройки панели, сертификаты) в папку backups/. Если сервер умрёт или его заблокируют,"
-echo "restore.sh поднимет всё на новой VPS из последней копии — и ссылки у людей не поменяются."
-echo "Без расписания копию нужно снимать самому: ./backup.sh — особенно после того, как добавили людей."
-if is_wsl; then
-  echo "На Windows это задача в Планировщике заданий: она запускает WSL, и на несколько секунд открывается окно терминала."
-elif [ "$OS" = Darwin ]; then
-  echo "На Mac это задача launchd: если компьютер спал, копия снимется после пробуждения."
-elif command -v crontab >/dev/null 2>&1; then
-  echo "На Linux это строка в cron."
-else
-  echo "На Linux это строка в cron, но cron здесь не установлен: поставьте его (sudo apt install cron) — можно и позже."
-fi
-SCHED=no
-if yes_no SCHED_Q "Включить ежедневную копию?" y; then SCHED=yes; fi
-
-hdr "Проверка"
-echo "  Сервер:            $SERVER_IP"
-echo "  VPN и заглушка:    $DOMAIN_SNI"
-echo "  Подписка и панель: $DOMAIN_SUB"
-echo "  Запасной домен:    ${DOMAIN_SPARE:-нет}"
-echo "  DNS:               $(dns_label)"
-if gost_on; then echo "  GOST:              $(gost_host):$GOST_PORT, на этом компьютере — $LOCAL_GOST_PROXY"; else echo "  GOST:              нет"; fi
-echo "  Люди:              $CLIENT_NAMES"
-if [ "$SCHED" = yes ]; then echo "  Ежедневная копия:  да, в 13:17"; else echo "  Ежедневная копия:  нет — вручную: ./backup.sh"; fi
+GOST_ENABLED=no; GOST_PORT=8443; DOMAIN_GOST=""; LOCAL_GOST_PROXY=""
+if [ "$SETUP" = proxy ]; then what="VPN, затем прокси"; else what="VPN"; fi
+ui_box "Сервер            $SERVER_IP" \
+       "VPN и заглушка    $DOMAIN_SNI" \
+       "Подписка, панель  $DOMAIN_SUB" \
+       "Запасной домен    ${DOMAIN_SPARE:-нет}" \
+       "DNS               $(dns_label)" \
+       "Ставим            $what" \
+       "" \
+       "Людей и ежедневную копию предложу в конце."
 REQ_NAMES="$(dns_names)"   # these must point at the server before Let's Encrypt issues the certificates
 if [ "$DRY" = 1 ]; then
   hdr "DNS сейчас"
   # shellcheck disable=SC2086
   dns_status "$SERVER_IP" $REQ_NAMES $DOMAIN_SPARE
 else
-  confirm "Ставить?"
+  ui_confirm GO "Ставить?" y || die "Отменено"
   case "$DNS_PROVIDER" in duckdns|cloudflare) dns_save_token "$DNS_TOKEN" ;; esac
   hdr "DNS"
   # shellcheck disable=SC2086
@@ -216,7 +160,7 @@ if [ "$KEY_ACCESS" = 1 ]; then
   remote_os_check "$SERVER_IP"
   if vssh_t 30 'systemctl cat x-ui.service >/dev/null 2>&1 || grep -qs ":7443" /etc/caddy/Caddyfile' 2>/dev/null; then
     warn "На сервере уже стоят 3X-UI или Caddy от прошлой установки."
-    [ "$DRY" = 1 ] || confirm_hard "Продолжить? Установка перенастроит их (клиенты из прошлой установки останутся в панели)"
+    [ "$DRY" = 1 ] || confirm_hard "Продолжить? Установка перенастроит их (люди из прошлой установки останутся в панели)"
   fi
 fi
 if [ "$DRY" = 1 ]; then ok "Проверка пройдена. В режиме --dry-run ничего не меняю."; exit 0; fi
@@ -230,21 +174,15 @@ fi
 
 # ------------------------------------------------------------------ secrets (kept for a re-run of the same install)
 SECRETS="$VR_PRIVATE/install.env"
-CLIENTS=""
 if [ -s "$SECRETS" ] && [ "$(meta_get SERVER_IP "$SECRETS")" = "$SERVER_IP" ]; then
   # shellcheck disable=SC1090
   . "$SECRETS"
-  log "Продолжаю прошлую установку на $SERVER_IP: пароли, пути и ключи людей — прежние"
+  log "Продолжаю прошлую установку на $SERVER_IP: логин, пароль и адреса панели — прежние"
 else
   XUI_USER="u$(rand_hex 5)"; XUI_PASS="$(rand_hex 16)"; XUI_PATH="$(rand_hex 12)"; SUB_PATH="$(rand_hex 8)"
-  GOST_USER="g$(rand_hex 5)"; GOST_PASS="$(rand_hex 16)"
 fi
-for n in $CLIENT_NAMES; do
-  case " $CLIENTS " in *" $n:"*) ;; *) CLIENTS="$CLIENTS $n:$(new_uuid):$(rand_hex 8)" ;; esac
-done
-CLIENTS="${CLIENTS# }"
 { printf 'SERVER_IP=%s\n' "$SERVER_IP"
-  for v in XUI_USER XUI_PASS XUI_PATH SUB_PATH GOST_USER GOST_PASS CLIENTS; do eval "printf '%s=%q\n' $v \"\$$v\""; done
+  for v in XUI_USER XUI_PASS XUI_PATH SUB_PATH; do eval "printf '%s=%q\n' $v \"\$$v\""; done
 } > "$SECRETS"
 chmod 600 "$SECRETS"
 
@@ -266,7 +204,7 @@ find "$STAGE/decoy" -type f \( -name '*.html' -o -name '*.svg' \) | while IFS= r
       -e "s/{{D1H}}/$H1/g" -e "s/{{D2H}}/$H2/g" -e "s/{{D3H}}/$H3/g" \
       -e "s/{{D1}}/$D1/g" -e "s/{{D2}}/$D2/g" -e "s/{{D3}}/$D3/g" "$f" > "$f.new" && mv "$f.new" "$f"
 done
-{ for v in XUI_USER XUI_PASS XUI_PATH SUB_PATH GOST_USER GOST_PASS CLIENTS; do eval "printf '%s=%q\n' $v \"\$$v\""; done
+{ for v in XUI_USER XUI_PASS XUI_PATH SUB_PATH; do eval "printf '%s=%q\n' $v \"\$$v\""; done
   printf 'DECOY_DATE=%q\n' "$D1 12:00"
 } > "$STAGE/secrets.env"
 mkdir -p "$STAGE/artifacts" "$VR_ARTIFACTS"
@@ -279,15 +217,15 @@ if [ -s "$VR_ARTIFACTS/x-ui-install-$XUI_VERSION.sh" ]; then cp "$VR_ARTIFACTS/x
 # ------------------------------------------------------------------ install on the server
 R_NEW_IP="$SERVER_IP"; R_XUI_VERSION="$XUI_VERSION"; R_XRAY_VERSION="$XRAY_VERSION"; R_EXTRA_PORTS=""
 if [ "$SSH_ROUTE" = tls ]; then R_EXTRA_PORTS="$TLS_SSH_PORT"; fi
-hdr "Установка на сервер $SERVER_IP (обычно 10–15 минут)"
+hdr "Установка VPN на сервер $SERVER_IP (обычно 10–15 минут)"
 remote_job remote_install.sh install "$STAGE"; rc=$?
 rm -rf "$STAGE"; STAGE=""
 confirm_access "$SERVER_IP"
 remote_result "$rc" "Установка"
 remote_cleanup
 
-# ------------------------------------------------------------------ this computer: config, private files, schedule
-{ printf '# Создан install.sh %s. restore.sh сам меняет SERVER_IP, DOMAIN_SNI и DOMAIN_SPARE.\n' "$(date '+%Y-%m-%d %H:%M')"
+# ------------------------------------------------------------------ this computer: config, private files
+{ printf '# Создан install.sh %s. restore.sh сам меняет SERVER_IP, DOMAIN_SNI и DOMAIN_SPARE, proxy.sh — строки GOST.\n' "$(date '+%Y-%m-%d %H:%M')"
   printf 'SERVER_IP=%s\n' "$SERVER_IP"
   printf 'SSH_KEY=%s\n' "$(printf '%s' "$SSH_KEY" | sed "s#^$HOME/#~/#")"
   printf '# домен подписки и панели: он в ссылках у людей, не меняется\nDOMAIN_SUB=%s\n' "$DOMAIN_SUB"
@@ -296,83 +234,60 @@ remote_cleanup
   printf '# домены VPN, заблокированные раньше (для справки)\nBURNED_SNI=\n'
   printf '# кто меняет A-записи: manual | duckdns | cloudflare | hook (токен — в private/dns.env)\n'
   printf 'DNS_PROVIDER=%s\nDNS_HOOK=%q\n' "$DNS_PROVIDER" "$DNS_HOOK"
-  printf '# GOST: yes/no, порт на сервере, свой домен (пусто — домен подписки), прокси на этом компьютере\n'
+  printf '# клиент GOST на этом компьютере (ставит ./proxy.sh): yes/no, порт GOST на сервере, прокси на этом компьютере\n'
   printf 'GOST_ENABLED=%s\nGOST_PORT=%s\nDOMAIN_GOST=%s\nLOCAL_GOST_PROXY=%s\n' "$GOST_ENABLED" "$GOST_PORT" "$DOMAIN_GOST" "$LOCAL_GOST_PROXY"
 } > "$VR_CONFIG"
 chmod 600 "$VR_CONFIG"
 load_config
-
 PANEL_URL="https://$DOMAIN_SUB/$XUI_PATH/"
 printf 'Панель 3X-UI: %s\nЛогин:  %s\nПароль: %s\n' "$PANEL_URL" "$XUI_USER" "$XUI_PASS" > "$VR_PRIVATE/panel.txt"
-: > "$VR_PRIVATE/clients.txt"
-for c in $CLIENTS; do
-  n="${c%%:*}"; s="${c##*:}"
-  printf '%-16s https://%s/%s/%s\n' "$n" "$DOMAIN_SUB" "$SUB_PATH" "$s" >> "$VR_PRIVATE/clients.txt"
-done
-if gost_on; then
-  GOST_URL="http+wss://$GOST_USER:$GOST_PASS@$(gost_host):$GOST_PORT"
-  cat > "$VR_PRIVATE/gost-client.sh" <<EOF
-#!/bin/sh
-# Клиент GOST на этом компьютере (нужен Docker): прокси http://$LOCAL_GOST_PROXY
-docker rm -f gost-client >/dev/null 2>&1
-exec docker run -d --name gost-client --restart unless-stopped -p $LOCAL_GOST_PROXY:8080 --dns 1.1.1.1 --dns 77.88.8.8 \\
-  gogost/gost:latest -L "http://:8080" -F "$GOST_URL"
-EOF
-  chmod 700 "$VR_PRIVATE/gost-client.sh"
-fi
-chmod 600 "$VR_PRIVATE/panel.txt" "$VR_PRIVATE/clients.txt"
+chmod 600 "$VR_PRIVATE/panel.txt"
 
-hdr "Копии"
-# the first copy is taken in any case: without it restore.sh has nothing to rebuild from
-"$VR_HOME/backup.sh" || warn "Первая копия не снялась — снимите её позже: $VR_HOME/backup.sh"
-SCHED_OK=no
-if [ "$SCHED" = yes ]; then
-  if sched_install; then SCHED_OK=yes; fi
-else
-  log "Ежедневная копия не включена — так вы выбрали"
+hdr "Первая копия сервера"
+# taken in any case: without it restore.sh has nothing to rebuild from
+"$VR_HOME/backup.sh" || warn "Первая копия не снялась — снимите её позже: ./backup.sh"
+
+if [ "$SETUP" = proxy ]; then
+  hdr "Прокси"
+  ui_choose PROXY_KIND "Какой прокси поставить? (второй можно добавить потом: ./proxy.sh)" gost \
+    "gost|GOST — прокси для компьютера: браузер, программы, консоль" \
+    "mtproto|MTProto — прокси для Telegram, людям одна ссылка"
+  "$VR_HOME/proxy.sh" add "$PROXY_KIND" || warn "Прокси не поставился — попробуйте ещё раз: ./proxy.sh"
 fi
 
-if gost_on && command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+# ------------------------------------------------------------------ what else
+SCHED_OK=no; PEOPLE=no
+while :; do
+  set -- "clients|Добавить людей — у каждого будет своя ссылка на подписку"
+  if [ "$SCHED_OK" = no ]; then set -- "$@" "schedule|Включить ежедневную копию сервера — чтобы поднять всё на новой VPS, если эта умрёт"; fi
+  set -- "$@" "proxy|Прокси — GOST для компьютера, MTProto для Telegram" "done|Готово"
+  if [ "$PEOPLE" = no ]; then next_def=clients; elif [ "$SCHED_OK" = no ]; then next_def=schedule; else next_def=done; fi
   echo
-  if docker ps -a --format '{{.Names}}' | grep -qx gost-client; then
-    warn "Контейнер gost-client на этом компьютере уже есть — не трогаю. Свой клиент: $VR_PRIVATE/gost-client.sh"
-  elif port_busy "${LOCAL_GOST_PROXY##*:}"; then
-    warn "Порт ${LOCAL_GOST_PROXY##*:} на этом компьютере занят — клиент GOST не запускаю. Скрипт клиента: $VR_PRIVATE/gost-client.sh"
-  elif yes_no GOST_CLIENT_Q "Запустить клиент GOST на этом компьютере (Docker)?" y; then
-    if "$VR_PRIVATE/gost-client.sh" >/dev/null && sleep 3 && local_proxy_ok; then ok "Прокси работает: http://$LOCAL_GOST_PROXY"
-    else warn "Клиент GOST запущен, но прокси пока не отвечает — проверьте через минуту"; fi
-  fi
-fi
+  ui_choose NEXT "Что ещё сделать?" "$next_def" "$@"
+  case "$NEXT" in
+    clients)  "$VR_HOME/clients.sh" add; if [ -s "$VR_PRIVATE/clients.txt" ]; then PEOPLE=yes; fi ;;
+    schedule) sched_explain; if sched_install; then SCHED_OK=yes; fi ;;
+    proxy)    "$VR_HOME/proxy.sh" ;;
+    *) break ;;
+  esac
+  if [ -n "${INSTALL_NEXT+x}" ]; then break; fi   # an answer given in advance: one round only
+done
 
 hdr "Готово"
+set -- "Панель 3X-UI   $PANEL_URL" \
+       "               логин $XUI_USER, пароль $XUI_PASS" \
+       "               (всё это — в private/panel.txt)" \
+       "" \
+       "Люди           ./clients.sh — добавить и показать ссылки на подписку" \
+       "Прокси         ./proxy.sh   — GOST для компьютера, MTProto для Telegram"
+if [ "$SCHED_OK" = yes ]; then set -- "$@" "Копии          снимаются сами каждый день в backups/"
+else set -- "$@" "Копии          ./backup.sh — вручную; каждый день: ./backup.sh --install-schedule"; fi
+set -- "$@" "Что случилось  README, раздел «Что случилось» (переезд, новый IP, блокировка домена)"
+ui_box "$@"
 cat <<EOF
-Панель 3X-UI:  $PANEL_URL
-  логин $XUI_USER, пароль $XUI_PASS   (сохранено в private/panel.txt)
-
-Ссылки на подписку — каждому свою (сохранено в private/clients.txt):
-$(sed 's/^/  /' "$VR_PRIVATE/clients.txt")
-
-В приложении: «Добавить подписку» (или «+» → «Из буфера») и вставить ссылку целиком.
+В приложении: «Добавить подписку» и вставить ссылку целиком — или открыть ссылку в браузере телефона.
   iPhone, iPad, Mac — Happ, Streisand или Karing;  Android — Happ, v2rayNG или Karing;
   Windows — Happ, v2rayN, Hiddify или Karing;  Linux — Karing.
-EOF
-if gost_on; then
-  cat <<EOF
-
-GOST: прокси для компьютера — http://$LOCAL_GOST_PROXY (клиент в Docker: private/gost-client.sh).
-  Другим компьютерам — тот же скрипт или параметр -F "http+wss://логин:пароль@$(gost_host):$GOST_PORT" из него.
-EOF
-fi
-echo
-if [ "$SCHED_OK" = yes ]; then
-  echo "Копии сервера снимаются сами каждый день в backups/."
-else
-  if [ "$SCHED" = yes ]; then echo "Ежедневная копия не включилась (причина выше) — пока снимайте копию сами: ./backup.sh"
-  else echo "Ежедневная копия выключена — снимайте копию сами: ./backup.sh, особенно после того, как добавили людей в панели."; fi
-  echo "Включить расписание: ./backup.sh --install-schedule"
-fi
-cat <<EOF
-Если сервер умрёт или сменится IP — README, раздел «Что случилось».
 Папка теперь содержит ключи от сервера: не пересылайте её. Поделиться набором — ./pack.sh (соберёт архив без них).
 Журнал установки: $LOGFILE
 EOF
