@@ -353,7 +353,8 @@ cat <<EOF
 $(sed 's/^/  /' "$VR_PRIVATE/clients.txt")
 
 В приложении: «Добавить подписку» (или «+» → «Из буфера») и вставить ссылку целиком.
-  iPhone, iPad, Mac — Happ или Streisand;  Android — Happ или v2rayNG;  Windows — Happ, v2rayN или Hiddify.
+  iPhone, iPad, Mac — Happ, Streisand или Karing;  Android — Happ, v2rayNG или Karing;
+  Windows — Happ, v2rayN, Hiddify или Karing;  Linux — Karing.
 EOF
 if gost_on; then
   cat <<EOF

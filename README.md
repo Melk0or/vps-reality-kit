@@ -122,9 +122,10 @@ cd vps-reality-kit
 
 | Устройство | Приложение |
 |---|---|
-| iPhone, iPad, Mac | Happ, Streisand |
-| Android | Happ, v2rayNG |
-| Windows | Happ, v2rayN, Hiddify |
+| iPhone, iPad, Mac | Happ, Streisand, Karing |
+| Android | Happ, v2rayNG, Karing |
+| Windows | Happ, v2rayN, Hiddify, Karing |
+| Linux | Karing |
 
 Shadowrocket с таким сервером работает плохо — лучше Happ. Если приложение пишет «подключено»,
 а сайты не открываются, нажмите в нём «Обновить подписку».
