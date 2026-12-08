@@ -26,7 +26,9 @@ UI_PE=(""); UI_DE=(""); UI_WR=(); UI_T=(); UI_BW=(); UI_ML=(); UI_MR=()
 UI_STAR=("·" "˙" "⋆" "✧" "∘" "·")
 UI_PLANET=("  ▄▄▄  " " █████ " "▀▀▀▀▀▀▀" " █████ " "  ▀▀▀  ")
 UI_LOCK=(" ▄▀▀▀▄ " " █   █ " "███████" "███ ███" "▀▀▀▀▀▀▀")
-if [ "${BASH_VERSINFO[0]:-3}" -ge 4 ]; then UI_TO=0.05; else UI_TO=1; fi   # how long the rest of an Esc sequence may take
+if [ "${BASH_VERSINFO[0]:-3}" -ge 4 ]; then UI_TO=0.05; UI_BYTES=0; else UI_TO=1; UI_BYTES=1; fi
+# UI_TO: how long the rest of an Esc sequence may take. UI_BYTES: bash 3.2 (macOS) `read -n1` returns one byte, so a
+# letter outside ASCII (Cyrillic: 2 bytes) has to be put together from its bytes; bash 4+ reads whole characters.
 
 ui_tty()  { (: </dev/tty) 2>/dev/null; }
 ui_utf8() { local s='ё'; [ "${#s}" = 1 ]; }
@@ -114,9 +116,16 @@ ui_drain() { # keys pressed during the title animation must not answer the first
   stty "$s" </dev/tty 2>/dev/null || true
 }
 ui_key() { # one key -> UI_KEY: up down left right home end delete enter esc tab backspace kill word char (UI_CH) other
-  local k="" s=""
+  local k="" s="" v=0 n=0
   UI_CH=""
   IFS= read -rsn1 k </dev/tty || { UI_KEY=esc; return 0; }
+  if [ "$UI_BYTES" = 1 ] && [ -n "$k" ]; then
+    printf -v v '%d' "'$k" 2>/dev/null || v=0
+    if [ "$v" -lt 0 ]; then v=$(( v + 256 )); fi   # bash 3.2 gives the byte as a signed number
+    if [ "$v" -ge 194 ] && [ "$v" -le 223 ]; then n=1; elif [ "$v" -ge 224 ] && [ "$v" -le 239 ]; then n=2
+    elif [ "$v" -ge 240 ] && [ "$v" -le 244 ]; then n=3; fi   # the first byte of a 2-, 3- or 4-byte UTF-8 letter
+    while [ "$n" -gt 0 ] && IFS= read -rsn1 -t 1 s </dev/tty; do k="$k$s"; n=$((n - 1)); done
+  fi
   case "$k" in
     "$UI_E")
       if ! IFS= read -rsn1 -t "$UI_TO" s </dev/tty; then UI_KEY=esc; return 0; fi

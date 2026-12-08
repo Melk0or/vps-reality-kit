@@ -45,7 +45,12 @@ domain_q() { # VAR "Вопрос" [optional] — a full domain name
     ui_input "$1" "$2"; eval "v=\$$1"; v="$(norm_domain "$v")"
     if [ -z "$v" ] && [ "${3:-}" = optional ]; then eval "$1=''"; return 0; fi
     if is_fqdn "$v"; then eval "$1=\$v"; return 0; fi
-    ui_retry "Нужно полное имя домена, например notes.example.com или name.duckdns.org"; again "$1"
+    if printf '%s' "$v" | LC_ALL=C grep -q '[^ -~]'; then   # letters outside ASCII: a Cyrillic (.рф) domain
+      ui_retry "Домен кириллицей — в виде xn--…: пример.рф → xn--e1afmkfd.xn--p1ai"
+    else
+      ui_retry "Нужно полное имя домена, например notes.example.com или name.duckdns.org"
+    fi
+    again "$1"
   done
 }
 sched_explain() {
